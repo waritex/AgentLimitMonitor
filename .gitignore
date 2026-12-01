@@ -4,10 +4,13 @@ node_modules/
 # Local task notes & planning
 Tasks/
 
-# Electron packaged builds
+# Electron / Tauri packaged builds
 dist/
+dist-tauri/
 out/
 build/
+src-tauri/target/
+src-tauri/gen/
 
 # Python bytecode & virtualenvs (scripts/*.py)
 __pycache__/

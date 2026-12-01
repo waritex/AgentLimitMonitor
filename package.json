@@ -2,7 +2,7 @@
   "name": "agent-limits-monitor",
   "productName": "Agent Limits Monitor",
   "desktopName": "agent-limits-monitor.desktop",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Cross-Platform System Tray & Desktop Widget Monitor for AI Agent Quotas and Limits",
   "main": "main.js",
   "scripts": {
@@ -17,7 +17,10 @@
     "web": "node server.js",
     "test-collect": "node -e \"require('./collectors').collectAllUsage().then(r => console.log(JSON.stringify(r, null, 2)));\"",
     "test:smoke": "node scripts/smoke_test.js",
-    "test:bundle-size": "node scripts/check_bundle_size.js"
+    "test:bundle-size": "node scripts/check_bundle_size.js",
+    "tauri:dev": "tauri dev",
+    "tauri:test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "tauri:build:win": "tauri build --bundles nsis && node scripts/make_tauri_portable.js"
   },
   "keywords": [
     "claude-code",
@@ -32,6 +35,7 @@
   "author": "Waritex",
   "license": "MIT",
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
     "7zip-bin": "^5.2.0",
     "electron": "^45.2.3",
     "electron-builder": "^26.18.0"

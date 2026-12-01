@@ -54,7 +54,16 @@ A cross-platform **Windows, macOS, and Linux** System Tray application, Desktop 
 # Install dependencies
 npm install
 
-# Run in Electron dev mode
+# Run Tauri v2 dev mode
+npm run tauri:dev
+
+# Run Rust backend & security tests
+npm run tauri:test
+
+# Build Windows Tauri v2 Installer + Standalone Portable EXE + Portable ZIP + SHA256SUMS.txt
+npm run tauri:build:win
+
+# Run legacy Electron dev mode
 npm start
 
 # Run headless web daemon only

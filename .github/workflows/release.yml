@@ -1,4 +1,4 @@
-name: Release Cross-Platform Builds
+name: Release Cross-Platform Builds (Tauri v2)
 
 on:
   push:
@@ -17,48 +17,81 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
-    env:
-      CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
       - run: npm ci
-      - run: npm run test:smoke
-      - run: npm run dist:win
-      - run: npm run test:bundle-size
+      - run: npm run tauri:test
+      - run: npm run tauri:build:win
+      - name: Verify portable binary < 15 MB
+        shell: pwsh
+        run: |
+          $exe = Get-Item dist-tauri/AgentLimitsMonitor-*-win-x64-portable.exe
+          $mb = [math]::Round($exe.Length / 1MB, 2)
+          Write-Output "Windows portable exe: $mb MB"
+          if ($exe.Length -gt 15MB) { throw "Portable binary exceeded 15 MB budget: $mb MB" }
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-windows
           path: |
-            dist/AgentLimitsMonitor-Setup-*.exe
-            dist/AgentLimitsMonitor-*-win-x64-portable.exe
-            dist/AgentLimitsMonitor-*-win-x64-portable.7z
-            dist/AgentLimitsMonitor-*-win-x64-portable.zip
+            dist-tauri/AgentLimitsMonitor-Setup-*.exe
+            dist-tauri/AgentLimitsMonitor-*-win-x64-portable.exe
+            dist-tauri/AgentLimitsMonitor-*-win-x64-portable.zip
 
   build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+          - target: x86_64-apple-darwin
+            arch: x64
     runs-on: macos-latest
-    env:
-      CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
       - run: npm ci
-      - run: npm run test:smoke
-      - run: npm run dist:mac
+      - run: npm run tauri:test
+      - run: npx tauri build --target ${{ matrix.target }} --bundles dmg,app
+      - name: Package macOS artifacts
+        shell: bash
+        run: |
+          set -e
+          mkdir -p dist-tauri
+          VER=$(node -p "require('./package.json').version")
+          DMG=$(ls src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg | head -n 1)
+          cp "$DMG" "dist-tauri/AgentLimitsMonitor-${VER}-mac-${{ matrix.arch }}.dmg"
+          APP_DIR="src-tauri/target/${{ matrix.target }}/release/bundle/macos"
+          mkdir -p /tmp/alm-mac-zip
+          cp -R "$APP_DIR"/*.app /tmp/alm-mac-zip/
+          touch /tmp/alm-mac-zip/.portable
+          (cd /tmp/alm-mac-zip && zip -r -9 "$GITHUB_WORKSPACE/dist-tauri/AgentLimitsMonitor-${VER}-mac-${{ matrix.arch }}.zip" .)
+          rm -rf /tmp/alm-mac-zip
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-macos
+          name: release-macos-${{ matrix.arch }}
           path: |
-            dist/AgentLimitsMonitor-*-mac-*.dmg
-            dist/AgentLimitsMonitor-*-mac-*.zip
+            dist-tauri/AgentLimitsMonitor-*-mac-*.dmg
+            dist-tauri/AgentLimitsMonitor-*-mac-*.zip
 
   build-linux:
     runs-on: ubuntu-latest
@@ -68,30 +101,42 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libxdo-dev
       - run: npm ci
-      - run: npm run test:smoke
-      - run: npm run dist:linux
-      - name: Inject .portable marker into Linux portable tar.xz
+      - run: npm run tauri:test
+      - run: npx tauri build --bundles deb,appimage
+        env:
+          NO_STRIP: "true"
+      - name: Package Linux artifacts
         shell: bash
         run: |
           set -e
-          for f in dist/AgentLimitsMonitor-*-linux-x64.tar.xz; do
-            [ -f "$f" ] || continue
-            mkdir -p /tmp/alm-linux-tar
-            tar -xJf "$f" -C /tmp/alm-linux-tar
-            top_dir=$(ls -1 /tmp/alm-linux-tar | head -n 1)
-            touch "/tmp/alm-linux-tar/$top_dir/.portable"
-            XZ_OPT=-6 tar -cJf "$f" -C /tmp/alm-linux-tar "$top_dir"
-            rm -rf /tmp/alm-linux-tar
-          done
+          mkdir -p dist-tauri
+          VER=$(node -p "require('./package.json').version")
+          DEB=$(ls src-tauri/target/release/bundle/deb/*.deb | head -n 1)
+          APPIMG=$(ls src-tauri/target/release/bundle/appimage/*.AppImage | head -n 1)
+          cp "$DEB" "dist-tauri/AgentLimitsMonitor-${VER}-linux-amd64.deb"
+          cp "$APPIMG" "dist-tauri/AgentLimitsMonitor-${VER}-linux-x86_64.AppImage"
+          mkdir -p "/tmp/alm-linux/AgentLimitsMonitor-${VER}-linux-x64"
+          cp src-tauri/target/release/agent-limits-monitor "/tmp/alm-linux/AgentLimitsMonitor-${VER}-linux-x64/"
+          touch "/tmp/alm-linux/AgentLimitsMonitor-${VER}-linux-x64/.portable"
+          XZ_OPT=-6 tar -cJf "dist-tauri/AgentLimitsMonitor-${VER}-linux-x64.tar.xz" -C /tmp/alm-linux "AgentLimitsMonitor-${VER}-linux-x64"
+          rm -rf /tmp/alm-linux
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-linux
           path: |
-            dist/AgentLimitsMonitor-*-linux-*.AppImage
-            dist/AgentLimitsMonitor-*-linux-*.deb
-            dist/AgentLimitsMonitor-*-linux-*.tar.xz
+            dist-tauri/AgentLimitsMonitor-*-linux-*.AppImage
+            dist-tauri/AgentLimitsMonitor-*-linux-*.deb
+            dist-tauri/AgentLimitsMonitor-*-linux-*.tar.xz
 
   publish-release:
     needs: [build-windows, build-macos, build-linux]
@@ -117,28 +162,13 @@ jobs:
           generate_release_notes: true
           files: release-assets/*
           body: |
-            ## Agent Limits Monitor `${{ github.ref_name }}`
+            ## Agent Limits Monitor `${{ github.ref_name }}` (Native Tauri v2)
 
-            Cross-platform System Tray & Desktop Widget Monitor for AI Agent Quotas and Limits (Windows, macOS, Linux).
+            Ultra-lightweight Cross-Platform System Tray & Desktop Widget Monitor for AI Agent Quotas and Limits (Windows, macOS, Linux).
 
             ### Downloads
             - **Windows Installer:** `AgentLimitsMonitor-Setup-*-win-x64.exe`
-            - **Windows Portable:** `AgentLimitsMonitor-*-win-x64-portable.7z` *(smallest download; extract anywhere)*, `*-win-x64-portable.zip` *(Windows Explorer-native)*, or `*-portable.exe` *(stores config in `./data/config.json`)*
+            - **Windows Portable:** `AgentLimitsMonitor-*-win-x64-portable.zip` *(extract anywhere; stores config in `./data/config.json`)* or standalone `*-portable.exe`
             - **macOS Installer:** `AgentLimitsMonitor-*-mac-arm64.dmg` (Apple Silicon) / `*-mac-x64.dmg` (Intel)
             - **macOS Portable:** `AgentLimitsMonitor-*-mac-*.zip`
             - **Linux:** `*.AppImage` (portable), `*.deb` (Debian/Ubuntu), `*.tar.xz` (portable archive with `./data/config.json`)
-
-            ### First-Run Notes (Unsigned Binaries)
-            - **Windows SmartScreen:** Click **"More info" -> "Run anyway"** if prompted.
-            - **macOS Gatekeeper:** Right-click the app -> **Open** (or run `xattr -cr "/Applications/Agent Limits Monitor.app"`).
-            - **Linux AppImage:** `chmod +x AgentLimitsMonitor-*.AppImage && ./AgentLimitsMonitor-*.AppImage` (Ubuntu 22.04+/24.04+ may require `sudo apt install libfuse2`).
-
-            ### Verify Checksums
-            ```bash
-            # Linux / macOS
-            sha256sum -c SHA256SUMS.txt   # or: shasum -a 256 -c SHA256SUMS.txt
-            ```
-            ```powershell
-            # Windows PowerShell
-            Get-FileHash .\AgentLimitsMonitor-Setup-*.exe -Algorithm SHA256
-            ```
