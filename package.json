@@ -2,7 +2,7 @@
   "name": "agent-limits-monitor",
   "productName": "Agent Limits Monitor",
   "desktopName": "agent-limits-monitor.desktop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Cross-Platform System Tray & Desktop Widget Monitor for AI Agent Quotas and Limits",
   "main": "main.js",
   "scripts": {
@@ -16,7 +16,8 @@
     "discover": "node -e \"console.log(require('./discovery').discoverAgents());\"",
     "web": "node server.js",
     "test-collect": "node -e \"require('./collectors').collectAllUsage().then(r => console.log(JSON.stringify(r, null, 2)));\"",
-    "test:smoke": "node scripts/smoke_test.js"
+    "test:smoke": "node scripts/smoke_test.js",
+    "test:bundle-size": "node scripts/check_bundle_size.js"
   },
   "keywords": [
     "claude-code",
@@ -31,6 +32,7 @@
   "author": "Waritex",
   "license": "MIT",
   "devDependencies": {
+    "7zip-bin": "^5.2.0",
     "electron": "^45.2.3",
     "electron-builder": "^26.18.0"
   },
@@ -42,6 +44,10 @@
     "productName": "Agent Limits Monitor",
     "copyright": "Copyright © 2026 Waritex",
     "publish": null,
+    "compression": "maximum",
+    "electronLanguages": [
+      "en-US"
+    ],
     "asar": true,
     "asarUnpack": [
       "assets/**"
@@ -57,6 +63,8 @@
       "ui/**/*",
       "assets/**/*",
       "package.json",
+      "!node_modules/sql.js/dist/!(sql-wasm.js|sql-wasm.wasm)",
+      "!node_modules/sql.js/.devcontainer/**",
       "!**/__pycache__/**",
       "!**/*.log",
       "!config.json",
@@ -139,7 +147,7 @@
           ]
         },
         {
-          "target": "tar.gz",
+          "target": "tar.xz",
           "arch": [
             "x64"
           ]

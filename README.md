@@ -39,7 +39,7 @@ A cross-platform **Windows, macOS, and Linux** System Tray application, Desktop 
 - **Linux:** Install the `.deb` package (`sudo apt install ./AgentLimitsMonitor-*-linux-x64.deb`) or run the `.AppImage` (config stored in `~/.config/AgentLimitsMonitor/config.json`).
 
 ### Portable Mode (Zero-Install, Self-Contained Data)
-- **Windows Portable ZIP (`*-win-x64-portable.zip`) & Linux Portable (`*-linux-x64.tar.gz`):**
+- **Windows Portable Archives (`*-win-x64-portable.7z` smallest / `*-win-x64-portable.zip` Explorer-native) & Linux Portable (`*-linux-x64.tar.xz`):**
   - Includes a `.portable` marker file next to the executable.
   - Extract anywhere (USB drive, synced folder, or user directory) and launch — settings are saved locally to `./data/config.json` right beside the app.
 - **Windows Single-File Portable (`*-win-x64-portable.exe`):**
@@ -63,16 +63,19 @@ npm run web
 # Run smoke & security tests
 npm run test:smoke
 
+# Verify Windows bundle size & ASAR/locale/portable isolation (after dist:win)
+npm run test:bundle-size
+
 # Discover local agents
 npm run discover
 
-# Build Windows Installer + Portable EXE + Portable ZIP + SHA256SUMS.txt
+# Build Windows Installer + Portable EXE + Portable 7z/ZIP + SHA256SUMS.txt
 npm run dist:win
 
 # Build macOS DMG + ZIP (run on macOS)
 npm run dist:mac
 
-# Build Linux AppImage + DEB + tar.gz (run on Linux)
+# Build Linux AppImage + DEB + tar.xz (run on Linux)
 npm run dist:linux
 ```
 

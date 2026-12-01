@@ -28,6 +28,7 @@ jobs:
       - run: npm ci
       - run: npm run test:smoke
       - run: npm run dist:win
+      - run: npm run test:bundle-size
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -35,6 +36,7 @@ jobs:
           path: |
             dist/AgentLimitsMonitor-Setup-*.exe
             dist/AgentLimitsMonitor-*-win-x64-portable.exe
+            dist/AgentLimitsMonitor-*-win-x64-portable.7z
             dist/AgentLimitsMonitor-*-win-x64-portable.zip
 
   build-macos:
@@ -69,17 +71,17 @@ jobs:
       - run: npm ci
       - run: npm run test:smoke
       - run: npm run dist:linux
-      - name: Inject .portable marker into Linux portable tar.gz
+      - name: Inject .portable marker into Linux portable tar.xz
         shell: bash
         run: |
           set -e
-          for f in dist/AgentLimitsMonitor-*-linux-x64.tar.gz; do
+          for f in dist/AgentLimitsMonitor-*-linux-x64.tar.xz; do
             [ -f "$f" ] || continue
             mkdir -p /tmp/alm-linux-tar
-            tar -xzf "$f" -C /tmp/alm-linux-tar
+            tar -xJf "$f" -C /tmp/alm-linux-tar
             top_dir=$(ls -1 /tmp/alm-linux-tar | head -n 1)
             touch "/tmp/alm-linux-tar/$top_dir/.portable"
-            tar -czf "$f" -C /tmp/alm-linux-tar "$top_dir"
+            XZ_OPT=-6 tar -cJf "$f" -C /tmp/alm-linux-tar "$top_dir"
             rm -rf /tmp/alm-linux-tar
           done
       - name: Upload Linux artifacts
@@ -89,7 +91,7 @@ jobs:
           path: |
             dist/AgentLimitsMonitor-*-linux-*.AppImage
             dist/AgentLimitsMonitor-*-linux-*.deb
-            dist/AgentLimitsMonitor-*-linux-*.tar.gz
+            dist/AgentLimitsMonitor-*-linux-*.tar.xz
 
   publish-release:
     needs: [build-windows, build-macos, build-linux]
@@ -121,10 +123,10 @@ jobs:
 
             ### Downloads
             - **Windows Installer:** `AgentLimitsMonitor-Setup-*-win-x64.exe`
-            - **Windows Portable:** `AgentLimitsMonitor-*-win-x64-portable.zip` *(extract anywhere; stores config in `./data/config.json`)* or `*-portable.exe`
+            - **Windows Portable:** `AgentLimitsMonitor-*-win-x64-portable.7z` *(smallest download; extract anywhere)*, `*-win-x64-portable.zip` *(Windows Explorer-native)*, or `*-portable.exe` *(stores config in `./data/config.json`)*
             - **macOS Installer:** `AgentLimitsMonitor-*-mac-arm64.dmg` (Apple Silicon) / `*-mac-x64.dmg` (Intel)
             - **macOS Portable:** `AgentLimitsMonitor-*-mac-*.zip`
-            - **Linux:** `*.AppImage` (portable), `*.deb` (Debian/Ubuntu), `*.tar.gz` (portable archive with `./data/config.json`)
+            - **Linux:** `*.AppImage` (portable), `*.deb` (Debian/Ubuntu), `*.tar.xz` (portable archive with `./data/config.json`)
 
             ### First-Run Notes (Unsigned Binaries)
             - **Windows SmartScreen:** Click **"More info" -> "Run anyway"** if prompted.
