@@ -1,16 +1,17 @@
 {
   "name": "agent-limits-monitor",
   "productName": "Agent Limits Monitor",
+  "desktopName": "agent-limits-monitor.desktop",
   "version": "0.1.0",
   "description": "Cross-Platform System Tray & Desktop Widget Monitor for AI Agent Quotas and Limits",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "icons": "node scripts/make_icons.js",
-    "package-win": "electron-builder --win nsis portable && node scripts/make_portable_zip.js",
-    "dist:win": "electron-builder --win nsis portable && node scripts/make_portable_zip.js",
-    "dist:mac": "electron-builder --mac",
-    "dist:linux": "electron-builder --linux",
+    "package-win": "electron-builder --win nsis portable --publish never && node scripts/make_portable_zip.js",
+    "dist:win": "electron-builder --win nsis portable --publish never && node scripts/make_portable_zip.js",
+    "dist:mac": "electron-builder --mac --publish never",
+    "dist:linux": "electron-builder --linux --publish never",
     "shortcut": "node scripts/create_shortcut.js",
     "discover": "node -e \"console.log(require('./discovery').discoverAgents());\"",
     "web": "node server.js",
@@ -40,6 +41,7 @@
     "appId": "com.waritex.agentlimitsmonitor",
     "productName": "Agent Limits Monitor",
     "copyright": "Copyright © 2026 Waritex",
+    "publish": null,
     "asar": true,
     "asarUnpack": [
       "assets/**"
@@ -122,6 +124,7 @@
       "icon": "assets/app-icon.png",
       "category": "Development;Utility;",
       "maintainer": "Waritex",
+      "syncDesktopName": true,
       "target": [
         {
           "target": "AppImage",
