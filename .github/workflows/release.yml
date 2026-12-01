@@ -1,0 +1,138 @@
+name: Release Cross-Platform Builds
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional release tag (if testing manually)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:smoke
+      - run: npm run dist:win
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/AgentLimitsMonitor-Setup-*.exe
+            dist/AgentLimitsMonitor-*-win-x64-portable.exe
+            dist/AgentLimitsMonitor-*-win-x64-portable.zip
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:smoke
+      - run: npm run dist:mac
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: |
+            dist/AgentLimitsMonitor-*-mac-*.dmg
+            dist/AgentLimitsMonitor-*-mac-*.zip
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:smoke
+      - run: npm run dist:linux
+      - name: Inject .portable marker into Linux portable tar.gz
+        shell: bash
+        run: |
+          set -e
+          for f in dist/AgentLimitsMonitor-*-linux-x64.tar.gz; do
+            [ -f "$f" ] || continue
+            mkdir -p /tmp/alm-linux-tar
+            tar -xzf "$f" -C /tmp/alm-linux-tar
+            top_dir=$(ls -1 /tmp/alm-linux-tar | head -n 1)
+            touch "/tmp/alm-linux-tar/$top_dir/.portable"
+            tar -czf "$f" -C /tmp/alm-linux-tar "$top_dir"
+            rm -rf /tmp/alm-linux-tar
+          done
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            dist/AgentLimitsMonitor-*-linux-*.AppImage
+            dist/AgentLimitsMonitor-*-linux-*.deb
+            dist/AgentLimitsMonitor-*-linux-*.tar.gz
+
+  publish-release:
+    needs: [build-windows, build-macos, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*
+          body: |
+            ## Agent Limits Monitor `${{ github.ref_name }}`
+
+            Cross-platform System Tray & Desktop Widget Monitor for AI Agent Quotas and Limits (Windows, macOS, Linux).
+
+            ### Downloads
+            - **Windows Installer:** `AgentLimitsMonitor-Setup-*-win-x64.exe`
+            - **Windows Portable:** `AgentLimitsMonitor-*-win-x64-portable.zip` *(extract anywhere; stores config in `./data/config.json`)* or `*-portable.exe`
+            - **macOS Installer:** `AgentLimitsMonitor-*-mac-arm64.dmg` (Apple Silicon) / `*-mac-x64.dmg` (Intel)
+            - **macOS Portable:** `AgentLimitsMonitor-*-mac-*.zip`
+            - **Linux:** `*.AppImage` (portable), `*.deb` (Debian/Ubuntu), `*.tar.gz` (portable archive with `./data/config.json`)
+
+            ### First-Run Notes (Unsigned Binaries)
+            - **Windows SmartScreen:** Click **"More info" -> "Run anyway"** if prompted.
+            - **macOS Gatekeeper:** Right-click the app -> **Open** (or run `xattr -cr "/Applications/Agent Limits Monitor.app"`).
+            - **Linux AppImage:** `chmod +x AgentLimitsMonitor-*.AppImage && ./AgentLimitsMonitor-*.AppImage` (Ubuntu 22.04+/24.04+ may require `sudo apt install libfuse2`).
+
+            ### Verify Checksums
+            ```bash
+            # Linux / macOS
+            sha256sum -c SHA256SUMS.txt   # or: shasum -a 256 -c SHA256SUMS.txt
+            ```
+            ```powershell
+            # Windows PowerShell
+            Get-FileHash .\AgentLimitsMonitor-Setup-*.exe -Algorithm SHA256
+            ```

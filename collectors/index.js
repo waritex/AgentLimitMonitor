@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { readConfig, getAgyDockerShimPath } = require('../lib/paths');
 const { collectClaudeUsage } = require('./claude');
 const { collectCodexUsage } = require('./codex');
 const { collectGrokUsage } = require('./grok');
@@ -12,13 +13,7 @@ let cachedReport = null;
 let isCollecting = false;
 
 function getConfig() {
-  const configPath = path.join(__dirname, '..', 'config.json');
-  try {
-    if (fs.existsSync(configPath)) {
-      return JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    }
-  } catch (_) {}
-  return {};
+  return readConfig({});
 }
 
 function getDefaultAccounts() {
@@ -90,7 +85,7 @@ function getDefaultAccounts() {
     }
   }
 
-  const agyDockerBin = path.join(home, '.agy-docker', 'bin', 'agy2.cmd');
+  const agyDockerBin = getAgyDockerShimPath('agy2');
   const agyDockerProfile = path.join(home, '.agy-docker', 'profiles', 'agy2.json');
   if (fs.existsSync(agyDockerBin) || fs.existsSync(agyDockerProfile)) {
     const agyIndex = accounts.findIndex(a => a.id === 'agy');

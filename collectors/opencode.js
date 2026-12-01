@@ -1,4 +1,4 @@
-const { exec } = require('child_process');
+const { execFileAsync, isFileSafe } = require('../lib/platform');
 const { formatCountdown } = require('./claude');
 
 // In-memory cache & process execution protection
@@ -11,6 +11,7 @@ function collectOpenCodeUsage(options = {}) {
   const providerId = options.provider || 'opencode-go';
   const displayName = options.displayName || 'OpenCode-Go';
   const shortName = options.shortName || 'OpenCode';
+  const binPath = (options.authPath && isFileSafe(options.authPath)) ? options.authPath : 'opencode';
   const force = !!options.force;
   const now = Date.now();
 
@@ -30,7 +31,7 @@ function collectOpenCodeUsage(options = {}) {
     return entry.inFlightPromise;
   }
 
-  entry.inFlightPromise = new Promise((resolve) => {
+  entry.inFlightPromise = (async () => {
     const result = {
       id: accountId,
       providerId: providerId,
@@ -58,82 +59,71 @@ function collectOpenCodeUsage(options = {}) {
       error: null
     };
 
-    exec('opencode api GET /api/experimental/usage/limits', { timeout: 8000, windowsHide: true }, (err, stdout, stderr) => {
-      if (err) {
-        if (entry.data) {
-          entry.data.status = 'warning';
-          entry.data.error = err.message || stderr;
-          return resolve(entry.data);
+    try {
+      const { stdout } = await execFileAsync(binPath, ['api', 'GET', '/api/experimental/usage/limits'], { timeout: 8000 });
+      const resp = JSON.parse(stdout.trim());
+      const goData = resp.data?.go;
+
+      if (resp.data?.workspace?.name) {
+        result.tier = `Go (${resp.data.workspace.name})`;
+      }
+
+      if (goData) {
+        if (goData.rolling) {
+          const used = Math.round(goData.rolling.percent || 0);
+          result.primaryWindow.usedPercent = used;
+          result.primaryWindow.remainingPercent = Math.max(0, 100 - used);
+          if (goData.rolling.resetsAt) {
+            const resetDate = new Date(goData.rolling.resetsAt);
+            result.primaryWindow.resetsAt = resetDate.toISOString();
+            result.primaryWindow.countdown = formatCountdown(resetDate);
+          }
         }
+
+        if (goData.weekly) {
+          const used = Math.round(goData.weekly.percent || 0);
+          result.secondaryWindow.usedPercent = used;
+          result.secondaryWindow.remainingPercent = Math.max(0, 100 - used);
+          if (goData.weekly.resetsAt) {
+            const resetDate = new Date(goData.weekly.resetsAt);
+            result.secondaryWindow.resetsAt = resetDate.toISOString();
+            result.secondaryWindow.countdown = formatCountdown(resetDate);
+          }
+        }
+
+        if (goData.monthly) {
+          result.extraDetails.monthly = {
+            percent: goData.monthly.percent,
+            resetsAt: goData.monthly.resetsAt ? new Date(goData.monthly.resetsAt).toLocaleDateString() : null
+          };
+        }
+      }
+
+      if (result.primaryWindow.remainingPercent <= 10 || result.secondaryWindow.remainingPercent <= 10) {
+        result.status = 'exceeded';
+      } else if (result.primaryWindow.remainingPercent <= 30 || result.secondaryWindow.remainingPercent <= 30) {
         result.status = 'warning';
-        result.error = err.message || stderr;
-        return resolve(result);
+      } else {
+        result.status = 'healthy';
       }
 
-      try {
-        const resp = JSON.parse(stdout.trim());
-        const goData = resp.data?.go;
-
-        if (resp.data?.workspace?.name) {
-          result.tier = `Go (${resp.data.workspace.name})`;
-        }
-
-        if (goData) {
-          if (goData.rolling) {
-            const used = Math.round(goData.rolling.percent || 0);
-            result.primaryWindow.usedPercent = used;
-            result.primaryWindow.remainingPercent = Math.max(0, 100 - used);
-            if (goData.rolling.resetsAt) {
-              const resetDate = new Date(goData.rolling.resetsAt);
-              result.primaryWindow.resetsAt = resetDate.toISOString();
-              result.primaryWindow.countdown = formatCountdown(resetDate);
-            }
-          }
-
-          if (goData.weekly) {
-            const used = Math.round(goData.weekly.percent || 0);
-            result.secondaryWindow.usedPercent = used;
-            result.secondaryWindow.remainingPercent = Math.max(0, 100 - used);
-            if (goData.weekly.resetsAt) {
-              const resetDate = new Date(goData.weekly.resetsAt);
-              result.secondaryWindow.resetsAt = resetDate.toISOString();
-              result.secondaryWindow.countdown = formatCountdown(resetDate);
-            }
-          }
-
-          if (goData.monthly) {
-            result.extraDetails.monthly = {
-              percent: goData.monthly.percent,
-              resetsAt: goData.monthly.resetsAt ? new Date(goData.monthly.resetsAt).toLocaleDateString() : null
-            };
-          }
-        }
-
-        if (result.primaryWindow.remainingPercent <= 10 || result.secondaryWindow.remainingPercent <= 10) {
-          result.status = 'exceeded';
-        } else if (result.primaryWindow.remainingPercent <= 30 || result.secondaryWindow.remainingPercent <= 30) {
-          result.status = 'warning';
-        } else {
-          result.status = 'healthy';
-        }
-
-        entry.data = result;
-        entry.timestamp = Date.now();
-      } catch (parseErr) {
-        if (entry.data) {
-          entry.data.status = 'warning';
-          entry.data.error = `Failed to parse opencode output: ${parseErr.message}`;
-          return resolve(entry.data);
-        }
-        result.status = 'error';
-        result.error = `Failed to parse opencode output: ${parseErr.message}`;
-      } finally {
-        entry.inFlightPromise = null;
+      entry.data = result;
+      entry.timestamp = Date.now();
+      return result;
+    } catch (err) {
+      const msg = err.message || err.stderr || 'OpenCode CLI error';
+      if (entry.data) {
+        entry.data.status = 'warning';
+        entry.data.error = msg;
+        return entry.data;
       }
-
-      resolve(result);
-    });
-  });
+      result.status = err instanceof SyntaxError ? 'error' : 'warning';
+      result.error = err instanceof SyntaxError ? `Failed to parse opencode output: ${msg}` : msg;
+      return result;
+    } finally {
+      entry.inFlightPromise = null;
+    }
+  })();
 
   return entry.inFlightPromise;
 }

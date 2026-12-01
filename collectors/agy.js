@@ -1,10 +1,9 @@
-const { exec } = require('child_process');
 const path = require('path');
 const fs = require('fs');
-const os = require('os');
 const { formatCountdown } = require('./claude');
-
-const SCRIPT_PATH = path.join(__dirname, '..', 'scripts', 'get_agy_quota.py');
+const { getAgyDockerShimPath } = require('../lib/paths');
+const { execFileAsync, isFileSafe, isValidProfileName } = require('../lib/platform');
+const { readAgyStateQuota } = require('../lib/agy-sqlite');
 
 // In-memory cache & process execution protection
 // Map: accountId -> { data, timestamp, inFlightPromise }
@@ -22,7 +21,6 @@ function parseAgyQuotaJson(stdout, result) {
         result.extraDetails.modelsDescription = geminiGroup.description.replace('Models within this group: ', '');
       }
 
-      // Find 5h bucket
       const b5h = geminiGroup.buckets.find(b => b.window === '5h' || b.id.includes('5h') || (b.name && b.name.toLowerCase().includes('five hour')));
       if (b5h) {
         const rem = Math.max(0, Math.min(100, Math.round(b5h.remaining_fraction * 100)));
@@ -36,7 +34,6 @@ function parseAgyQuotaJson(stdout, result) {
         }
       }
 
-      // Find weekly bucket
       const bWeekly = geminiGroup.buckets.find(b => b.window === 'weekly' || b.id.includes('weekly') || (b.name && b.name.toLowerCase().includes('weekly')));
       if (bWeekly) {
         const rem = Math.max(0, Math.min(100, Math.round(bWeekly.remaining_fraction * 100)));
@@ -82,17 +79,15 @@ function collectAgyUsage(options = {}) {
     agyCache.set(accountId, entry);
   }
 
-  // 1. Fresh cache check
   if (!force && entry.data && (now - entry.timestamp < CACHE_TTL_MS)) {
     return Promise.resolve(entry.data);
   }
 
-  // 2. Deduplicate in-flight execution
   if (entry.inFlightPromise) {
     return entry.inFlightPromise;
   }
 
-  entry.inFlightPromise = new Promise((resolve) => {
+  entry.inFlightPromise = (async () => {
     const result = {
       id: accountId,
       providerId: providerId,
@@ -106,14 +101,14 @@ function collectAgyUsage(options = {}) {
         usedPercent: 0,
         remainingPercent: 100,
         resetsAt: null,
-        countdown: '100% Available'
+        countdown: 'N/A'
       },
       secondaryWindow: {
         label: 'Gemini Weekly Limit',
         usedPercent: 0,
         remainingPercent: 100,
         resetsAt: null,
-        countdown: '100% Available'
+        countdown: 'N/A'
       },
       extraDetails: {
         group: 'Gemini Models',
@@ -123,117 +118,148 @@ function collectAgyUsage(options = {}) {
       error: null
     };
 
-    // Branch A: Docker-based AGY Profile (e.g. agy2)
-    if (dockerProfile) {
-      exec(`docker ps -q --filter "label=agy.profile=${dockerProfile}"`, { timeout: 4000, windowsHide: true }, (psErr, psOut) => {
-        const containerId = (!psErr && psOut && psOut.trim()) ? psOut.trim().split(/\r?\n/)[0] : null;
+    try {
+      // Branch A: Docker-based AGY Profile
+      if (dockerProfile) {
+        if (!isValidProfileName(dockerProfile)) {
+          result.status = 'warning';
+          result.error = 'Invalid Docker profile name';
+          result.primaryWindow.countdown = 'Invalid';
+          result.secondaryWindow.countdown = 'Invalid';
+          return result;
+        }
 
-        const runQuotaCmd = (cmdToRun, fallbackFn) => {
-          exec(cmdToRun, { timeout: 12000, windowsHide: true }, (cmdErr, stdout) => {
-            if (!cmdErr && stdout && stdout.trim()) {
-              const ok = parseAgyQuotaJson(stdout, result);
-              if (ok) {
-                entry.data = result;
-                entry.timestamp = Date.now();
-                entry.inFlightPromise = null;
-                return resolve(result);
-              }
-            }
-            if (fallbackFn) {
-              return fallbackFn();
-            }
-            result.status = 'warning';
-            result.error = cmdErr ? cmdErr.message : `Failed to parse quota from ${dockerProfile}`;
-            entry.inFlightPromise = null;
-            return resolve(entry.data || result);
-          });
-        };
-
-        const tryShimWrapper = () => {
-          const defaultShim = path.join(os.homedir(), '.agy-docker', 'bin', `${dockerProfile}.cmd`);
-          const shimToUse = (authPath && fs.existsSync(authPath)) ? authPath : (fs.existsSync(defaultShim) ? defaultShim : null);
-
-          if (shimToUse) {
-            runQuotaCmd(`"${shimToUse}" --output-format json -p "/quota"`, () => {
-              result.status = 'warning';
-              result.error = `Docker profile '${dockerProfile}' returned no data`;
-              entry.inFlightPromise = null;
-              return resolve(entry.data || result);
-            });
-          } else {
-            result.status = 'warning';
-            result.error = `Docker profile '${dockerProfile}' container not running and wrapper not found`;
-            entry.inFlightPromise = null;
-            return resolve(entry.data || result);
+        let containerId = null;
+        try {
+          const { stdout } = await execFileAsync(
+            'docker',
+            ['ps', '-q', '--filter', `label=agy.profile=${dockerProfile}`],
+            { timeout: 4000 }
+          );
+          const trimmed = stdout.trim();
+          if (trimmed) {
+            containerId = trimmed.split(/\r?\n/)[0];
           }
-        };
+        } catch (_) {}
 
         if (containerId) {
-          // Fast-path: Container is already running, exec into it directly (~3s)
-          runQuotaCmd(`docker exec ${containerId} agy --output-format json -p "/quota"`, tryShimWrapper);
-        } else {
-          // Container not currently running: invoke shim wrapper (which handles docker run --rm)
-          tryShimWrapper();
-        }
-      });
-      return;
-    }
-
-    // Branch B: Standard Host AGY
-    exec('agy --output-format json -p "/quota"', { timeout: 8000, windowsHide: true }, (err, stdout) => {
-      if (!err && stdout.trim()) {
-        const ok = parseAgyQuotaJson(stdout, result);
-        if (ok) {
-          entry.data = result;
-          entry.timestamp = Date.now();
-          entry.inFlightPromise = null;
-          return resolve(result);
-        }
-      }
-
-      // Secondary fallback: Python script decoding host state.vscdb
-      exec(`python "${SCRIPT_PATH}"`, { timeout: 6000 }, (scriptErr, scriptOut) => {
-        if (!scriptErr && scriptOut.trim()) {
           try {
-            const data = JSON.parse(scriptOut.trim());
-            if (data && data.tier) result.tier = data.tier;
-            if (data && data.models && data.models.length > 0) {
-              const geminiModels = data.models.filter(m => m.name.toLowerCase().includes('gemini'));
-              const p = geminiModels[0] || data.models[0];
-              const s = geminiModels[1] || p;
-
-              result.primaryWindow.remainingPercent = p.remainingPercent;
-              result.primaryWindow.usedPercent = p.usedPercent;
-              if (p.resetTimestamp) {
-                const resetDate = new Date(p.resetTimestamp * 1000);
-                result.primaryWindow.resetsAt = resetDate.toISOString();
-                result.primaryWindow.countdown = formatCountdown(resetDate);
-              }
-
-              result.secondaryWindow.remainingPercent = s.remainingPercent;
-              result.secondaryWindow.usedPercent = s.usedPercent;
-              if (s.resetTimestamp) {
-                const resetDate = new Date(s.resetTimestamp * 1000);
-                result.secondaryWindow.resetsAt = resetDate.toISOString();
-                result.secondaryWindow.countdown = formatCountdown(resetDate);
-              }
-
+            const { stdout } = await execFileAsync(
+              'docker',
+              ['exec', containerId, 'agy', '--output-format', 'json', '-p', '/quota'],
+              { timeout: 12000 }
+            );
+            if (stdout.trim() && parseAgyQuotaJson(stdout, result)) {
               entry.data = result;
               entry.timestamp = Date.now();
-              entry.inFlightPromise = null;
-              return resolve(result);
+              return result;
             }
           } catch (_) {}
         }
 
-        entry.inFlightPromise = null;
-        if (entry.data) {
-          return resolve(entry.data);
+        const defaultShim = getAgyDockerShimPath(dockerProfile);
+        const shimToUse = (authPath && !/\.json$/i.test(authPath) && isFileSafe(authPath))
+          ? authPath
+          : (fs.existsSync(defaultShim) ? defaultShim : null);
+
+        if (shimToUse) {
+          try {
+            const { stdout } = await execFileAsync(
+              shimToUse,
+              ['--output-format', 'json', '-p', '/quota'],
+              { timeout: 12000 }
+            );
+            if (stdout.trim() && parseAgyQuotaJson(stdout, result)) {
+              entry.data = result;
+              entry.timestamp = Date.now();
+              return result;
+            }
+            result.status = 'warning';
+            result.error = `Docker profile '${dockerProfile}' returned no data`;
+          } catch (cmdErr) {
+            result.status = 'warning';
+            result.error = cmdErr.message || `Failed to query ${dockerProfile}`;
+          }
+        } else {
+          result.status = 'warning';
+          result.error = `Docker profile '${dockerProfile}' container not running and wrapper not found`;
         }
-        resolve(result);
-      });
-    });
-  });
+
+        if (entry.data) {
+          entry.data.status = 'warning';
+          entry.data.error = result.error;
+          return entry.data;
+        }
+        result.primaryWindow.countdown = 'Unavailable';
+        result.secondaryWindow.countdown = 'Unavailable';
+        return result;
+      }
+
+      // Branch B: Standard Host AGY
+      const agyBin = (authPath && !/\.json$/i.test(authPath) && isFileSafe(authPath)) ? authPath : 'agy';
+      try {
+        const { stdout } = await execFileAsync(agyBin, ['--output-format', 'json', '-p', '/quota'], { timeout: 8000 });
+        if (stdout.trim() && parseAgyQuotaJson(stdout, result)) {
+          entry.data = result;
+          entry.timestamp = Date.now();
+          return result;
+        }
+      } catch (_) {}
+
+      // Secondary fallback: pure JS/WASM SQLite reader for Antigravity IDE state.vscdb
+      const data = await readAgyStateQuota();
+      if (data && !data.error) {
+        if (data.tier) result.tier = data.tier;
+        if (data.models && data.models.length > 0) {
+          const geminiModels = data.models.filter(m => m.name.toLowerCase().includes('gemini'));
+          const p = geminiModels[0] || data.models[0];
+          const s = geminiModels[1] || p;
+
+          result.primaryWindow.remainingPercent = p.remainingPercent;
+          result.primaryWindow.usedPercent = p.usedPercent;
+          if (p.resetTimestamp) {
+            const resetDate = new Date(p.resetTimestamp * 1000);
+            result.primaryWindow.resetsAt = resetDate.toISOString();
+            result.primaryWindow.countdown = formatCountdown(resetDate);
+          }
+
+          result.secondaryWindow.remainingPercent = s.remainingPercent;
+          result.secondaryWindow.usedPercent = s.usedPercent;
+          if (s.resetTimestamp) {
+            const resetDate = new Date(s.resetTimestamp * 1000);
+            result.secondaryWindow.resetsAt = resetDate.toISOString();
+            result.secondaryWindow.countdown = formatCountdown(resetDate);
+          }
+
+          if (result.primaryWindow.remainingPercent <= 10 || result.secondaryWindow.remainingPercent <= 10) {
+            result.status = 'exceeded';
+          } else if (result.primaryWindow.remainingPercent <= 30 || result.secondaryWindow.remainingPercent <= 30) {
+            result.status = 'warning';
+          } else {
+            result.status = 'healthy';
+          }
+
+          entry.data = result;
+          entry.timestamp = Date.now();
+          return result;
+        }
+      }
+
+      if (entry.data) {
+        entry.data.status = 'warning';
+        entry.data.error = 'AGY CLI and Antigravity IDE state unavailable';
+        return entry.data;
+      }
+
+      result.status = 'warning';
+      result.error = 'AGY CLI and Antigravity IDE state unavailable';
+      result.primaryWindow.countdown = 'Unavailable';
+      result.secondaryWindow.countdown = 'Unavailable';
+      return result;
+    } finally {
+      entry.inFlightPromise = null;
+    }
+  })();
 
   return entry.inFlightPromise;
 }

@@ -1,6 +1,9 @@
 # Dependencies
 node_modules/
 
+# Local task notes & planning
+Tasks/
+
 # Electron packaged builds
 dist/
 out/

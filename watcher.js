@@ -3,61 +3,59 @@ const path = require('path');
 const os = require('os');
 const { getActiveAccounts, getConfig } = require('./collectors');
 const { getIsInternalGrokWrite } = require('./collectors/grok');
+const { getAntigravityVscdbPath, getOpenCodeDbPath } = require('./lib/paths');
 
 class AgentFileWatcher {
   constructor(onAgentActive) {
     this.onAgentActive = onAgentActive;
-    this.watchers = [];
+    // Map: dirPath -> { watcher, targets: Map<basename, Set<accountId>> }
+    this.dirWatchers = new Map();
     this.debounceTimers = new Map();
     this.lastTriggerTimes = new Map();
   }
 
   watch(filePath, accountId) {
     if (!filePath) return;
-    if (!fs.existsSync(filePath)) {
-      const dir = path.dirname(filePath);
-      if (fs.existsSync(dir)) {
-        this.watchDir(dir, path.basename(filePath), accountId);
-      }
-      return;
-    }
-
-    try {
-      const watcher = fs.watch(filePath, (eventType) => {
-        if (eventType === 'change') {
-          this.triggerDebounced(accountId);
-        }
-      });
-      this.watchers.push(watcher);
-    } catch (e) {
-      console.warn(`[Watcher] Failed to watch ${filePath}:`, e.message);
-    }
-  }
-
-  watchDir(dirPath, targetFile, accountId) {
+    const dirPath = path.dirname(filePath);
+    const targetName = path.basename(filePath);
     if (!dirPath || !fs.existsSync(dirPath)) return;
-    try {
-      const watcher = fs.watch(dirPath, (eventType, filename) => {
-        if (filename && filename.includes(targetFile)) {
-          this.triggerDebounced(accountId);
-        }
-      });
-      this.watchers.push(watcher);
-    } catch (e) {
-      console.warn(`[Watcher] Failed to watch dir ${dirPath}:`, e.message);
+
+    let entry = this.dirWatchers.get(dirPath);
+    if (!entry) {
+      const targets = new Map();
+      try {
+        const watcher = fs.watch(dirPath, (eventType, filename) => {
+          if (!filename) return;
+          for (const [target, accountIds] of targets.entries()) {
+            if (filename === target || filename.includes(target)) {
+              for (const id of accountIds) {
+                this.triggerDebounced(id);
+              }
+            }
+          }
+        });
+        entry = { watcher, targets };
+        this.dirWatchers.set(dirPath, entry);
+      } catch (e) {
+        console.warn(`[Watcher] Failed to watch dir ${dirPath}:`, e.message);
+        return;
+      }
     }
+
+    if (!entry.targets.has(targetName)) {
+      entry.targets.set(targetName, new Set());
+    }
+    entry.targets.get(targetName).add(accountId);
   }
 
   triggerDebounced(accountId) {
-    // If Grok is currently writing its own refreshed token, ignore internal write
     if (accountId.startsWith('grok') && typeof getIsInternalGrokWrite === 'function' && getIsInternalGrokWrite()) {
       return;
     }
 
-    // Check account visibility before scheduling
     const cfg = getConfig();
     if (cfg.visibility && cfg.visibility[accountId] === false) {
-      return; // Do not trigger for disabled/hidden models!
+      return;
     }
 
     if (this.debounceTimers.has(accountId)) {
@@ -67,7 +65,6 @@ class AgentFileWatcher {
     const timer = setTimeout(() => {
       this.debounceTimers.delete(accountId);
 
-      // Enforce minimum 10-second cooldown between watcher triggers per account
       const now = Date.now();
       const lastTrigger = this.lastTriggerTimes.get(accountId) || 0;
       if (now - lastTrigger < 10000) {
@@ -78,14 +75,13 @@ class AgentFileWatcher {
       if (typeof this.onAgentActive === 'function') {
         this.onAgentActive(accountId);
       }
-    }, 4000); // 4-second debounce to let model turn finalize
+    }, 4000);
 
     this.debounceTimers.set(accountId, timer);
   }
 
   start(accounts = null) {
     this.stop();
-    // Only watch ACTIVE (visible) accounts!
     const list = accounts || getActiveAccounts();
 
     for (const acc of list) {
@@ -102,29 +98,25 @@ class AgentFileWatcher {
         this.watch(path.join(authDir, 'settings_cache.json'), acc.id);
         this.watch(path.join(authDir, 'logs', 'unified.jsonl'), acc.id);
       } else if (acc.provider === 'opencode-go') {
-        const home = os.homedir();
-        this.watch(path.join(home, '.local', 'share', 'opencode', 'opencode.db-wal'), acc.id);
+        this.watch(getOpenCodeDbPath(), acc.id);
       } else if (acc.provider === 'agy') {
         if (acc.dockerProfile) {
-          // Watch Docker profile config
           const home = os.homedir();
           this.watch(path.join(home, '.agy-docker', 'profiles', `${acc.dockerProfile}.json`), acc.id);
         } else {
-          // Host AGY: watch Antigravity IDE globalStorage state DB
-          const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-          this.watch(path.join(appData, 'Antigravity IDE', 'User', 'globalStorage', 'state.vscdb'), acc.id);
+          this.watch(getAntigravityVscdbPath(), acc.id);
         }
       }
     }
 
-    console.log(`[Watcher] Agent file watchers initialized for ${list.length} active accounts.`);
+    console.log(`[Watcher] Agent file watchers initialized for ${list.length} active accounts (${this.dirWatchers.size} dirs).`);
   }
 
   stop() {
-    for (const w of this.watchers) {
-      try { w.close(); } catch (_) {}
+    for (const entry of this.dirWatchers.values()) {
+      try { entry.watcher.close(); } catch (_) {}
     }
-    this.watchers = [];
+    this.dirWatchers.clear();
     for (const t of this.debounceTimers.values()) {
       clearTimeout(t);
     }

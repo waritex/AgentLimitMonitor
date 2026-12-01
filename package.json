@@ -1,15 +1,21 @@
 {
   "name": "agent-limits-monitor",
-  "version": "1.0.0",
-  "description": "Windows System Tray & Widget Monitor for AI Agent Quotas and Limits",
+  "productName": "Agent Limits Monitor",
+  "version": "0.1.0",
+  "description": "Cross-Platform System Tray & Desktop Widget Monitor for AI Agent Quotas and Limits",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "package-win": "electron-packager . AgentLimitsMonitor --platform=win32 --arch=x64 --out=dist --icon=assets/app-icon.ico --overwrite && node scripts/create_shortcut.js",
+    "icons": "node scripts/make_icons.js",
+    "package-win": "electron-builder --win nsis portable && node scripts/make_portable_zip.js",
+    "dist:win": "electron-builder --win nsis portable && node scripts/make_portable_zip.js",
+    "dist:mac": "electron-builder --mac",
+    "dist:linux": "electron-builder --linux",
     "shortcut": "node scripts/create_shortcut.js",
     "discover": "node -e \"console.log(require('./discovery').discoverAgents());\"",
-    "web": "node -e \"require('./server').startServer(); require('./collectors').collectAllUsage();\"",
-    "test-collect": "node -e \"require('./collectors').collectAllUsage().then(console.log);\""
+    "web": "node server.js",
+    "test-collect": "node -e \"require('./collectors').collectAllUsage().then(r => console.log(JSON.stringify(r, null, 2)));\"",
+    "test:smoke": "node scripts/smoke_test.js"
   },
   "keywords": [
     "claude-code",
@@ -25,6 +31,118 @@
   "license": "MIT",
   "devDependencies": {
     "electron": "^45.2.3",
-    "electron-packager": "^17.1.2"
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "sql.js": "^1.17.0"
+  },
+  "build": {
+    "appId": "com.waritex.agentlimitsmonitor",
+    "productName": "Agent Limits Monitor",
+    "copyright": "Copyright © 2026 Waritex",
+    "asar": true,
+    "asarUnpack": [
+      "assets/**"
+    ],
+    "files": [
+      "main.js",
+      "preload.js",
+      "server.js",
+      "discovery.js",
+      "watcher.js",
+      "lib/**/*",
+      "collectors/**/*",
+      "ui/**/*",
+      "assets/**/*",
+      "package.json",
+      "!**/__pycache__/**",
+      "!**/*.log",
+      "!config.json",
+      "!screenshot_*.png"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "win": {
+      "icon": "assets/app-icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Agent Limits Monitor",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "AgentLimitsMonitor-Setup-${version}-win-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "AgentLimitsMonitor-${version}-win-${arch}-portable.${ext}"
+    },
+    "mac": {
+      "icon": "assets/app-icon.png",
+      "category": "public.app-category.developer-tools",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "AgentLimitsMonitor-${version}-mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "Agent Limits Monitor ${version}"
+    },
+    "linux": {
+      "icon": "assets/app-icon.png",
+      "category": "Development;Utility;",
+      "maintainer": "Waritex",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "AgentLimitsMonitor-${version}-linux-${arch}.${ext}"
+    }
   }
 }

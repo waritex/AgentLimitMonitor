@@ -1,16 +1,26 @@
-const { app, BrowserWindow, Tray, Menu, screen, globalShortcut, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, screen, globalShortcut, ipcMain, nativeImage, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { startServer, broadcastReport, PORT } = require('./server');
+const { startServer, stopServer, broadcastReport, getServerPort } = require('./server');
 const { collectAllUsage, collectSingleUsage, getActiveAccounts } = require('./collectors');
 const { AgentFileWatcher } = require('./watcher');
 const { discoverAgents, syncDiscoveredConfig } = require('./discovery');
+const { readConfig, writeConfig, isPortableMode, resolveAssetPath } = require('./lib/paths');
+const { hydrateGuiPath } = require('./lib/platform');
+const { getAutostartLabel, getAutostartEnabled, setAutostartEnabled } = require('./lib/autostart');
 
 // Prevent multiple instances from running
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
   process.exit(0);
+}
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.waritex.agentlimitsmonitor');
+}
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('enable-transparent-visuals');
 }
 
 let mainWindow = null;
@@ -20,6 +30,12 @@ let autoRefreshTimer = null;
 let currentRefreshInterval = 3;
 let fileWatcher = null;
 let savedPosition = null;
+
+function refreshTrayContextMenu() {
+  if (tray && process.platform === 'linux') {
+    tray.setContextMenu(buildTrayContextMenu());
+  }
+}
 
 function setupAutoRefresh(intervalMinutes) {
   if (autoRefreshTimer) {
@@ -37,19 +53,16 @@ function setupAutoRefresh(intervalMinutes) {
       console.error('[AutoRefresh] Refresh error:', err.message);
     }
   }, minutes * 60 * 1000);
+  refreshTrayContextMenu();
   console.log(`[AutoRefresh] Timer active: scheduled every ${minutes} minute(s)`);
 }
 
 function updateConfigIntervalAndSave(newMinutes) {
   setupAutoRefresh(newMinutes);
   try {
-    const configPath = path.join(__dirname, 'config.json');
-    let cfg = {};
-    if (fs.existsSync(configPath)) {
-      cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    }
+    const cfg = readConfig({});
     cfg.refreshInterval = newMinutes;
-    fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2), 'utf8');
+    writeConfig(cfg);
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('config-updated', cfg);
     }
@@ -66,44 +79,64 @@ const WIDGET_HEIGHT = 150;
 
 function getTrayIcon(status) {
   const iconName = status === 'exceeded' ? 'tray-red.png' : (status === 'warning' ? 'tray-yellow.png' : 'tray-green.png');
-  const iconPath = path.join(__dirname, 'assets', iconName);
-  return nativeImage.createFromPath(iconPath);
+  const iconPath = resolveAssetPath(iconName);
+  let img = nativeImage.createFromPath(iconPath);
+  if (process.platform === 'darwin' && !img.isEmpty()) {
+    img = img.resize({ width: 16, height: 16 });
+  }
+  return img;
 }
 
 function updateTrayStatus(report) {
   if (!tray || !report) return;
   tray.setImage(getTrayIcon(report.overallStatus));
 
-  // Build glanceable tooltip
   const lines = ['AI Agent Limits Monitor'];
   if (report.agents) {
     for (const a of report.agents) {
-      const left = a.primaryWindow?.remainingPercent !== undefined 
-        ? a.primaryWindow.remainingPercent 
+      const left = a.primaryWindow?.remainingPercent !== undefined
+        ? a.primaryWindow.remainingPercent
         : (100 - (a.primaryWindow?.usedPercent || 0));
       lines.push(`${a.shortName || a.displayName}: ${left}% left`);
     }
   }
-  tray.setToolTip(lines.join(' | '));
+  let tooltip = lines.join(' | ');
+  if (process.platform === 'win32' && tooltip.length > 127) {
+    tooltip = tooltip.slice(0, 124) + '...';
+  }
+  tray.setToolTip(tooltip);
 }
 
 function positionWindowNearTray() {
   if (!mainWindow || !tray) return;
 
   const trayBounds = tray.getBounds();
-  const primaryDisplay = screen.getPrimaryDisplay();
-  const { width: screenWidth, height: screenHeight } = primaryDisplay.workAreaSize;
+  const hasTrayBounds = trayBounds && (trayBounds.width > 0 || trayBounds.height > 0);
+  const display = hasTrayBounds
+    ? screen.getDisplayNearestPoint({ x: trayBounds.x, y: trayBounds.y })
+    : screen.getPrimaryDisplay();
+  const wa = display.workArea;
+  const [winW, winH] = mainWindow.getSize();
 
-  let x = Math.round(trayBounds.x + (trayBounds.width / 2) - (WINDOW_WIDTH / 2));
-  let y = Math.round(trayBounds.y - WINDOW_HEIGHT - 10);
+  let x;
+  let y;
 
-  if (x + WINDOW_WIDTH > screenWidth) {
-    x = screenWidth - WINDOW_WIDTH - 15;
+  if (!hasTrayBounds) {
+    // Linux AppIndicator often reports {0,0,0,0}; dock to top-right of work area
+    x = wa.x + wa.width - winW - 15;
+    y = wa.y + 15;
+  } else {
+    x = Math.round(trayBounds.x + (trayBounds.width / 2) - (winW / 2));
+    const isTopBar = trayBounds.y < (wa.y + wa.height / 2);
+    if (isTopBar) {
+      y = Math.round(trayBounds.y + trayBounds.height + 6);
+    } else {
+      y = Math.round(trayBounds.y - winH - 6);
+    }
   }
-  if (x < 15) x = 15;
-  if (y < 15) {
-    y = Math.max(15, screenHeight - WINDOW_HEIGHT - 15);
-  }
+
+  x = Math.max(wa.x + 10, Math.min(x, wa.x + wa.width - winW - 10));
+  y = Math.max(wa.y + 10, Math.min(y, wa.y + wa.height - winH - 10));
 
   savedPosition = [x, y];
   mainWindow.setPosition(x, y, false);
@@ -115,12 +148,10 @@ function toggleWindow() {
   if (mainWindow.isVisible()) {
     if (currentPinMode === 'normal') {
       mainWindow.hide();
+    } else if (mainWindow.isFocused()) {
+      mainWindow.hide();
     } else {
-      if (mainWindow.isFocused()) {
-        mainWindow.hide();
-      } else {
-        mainWindow.focus();
-      }
+      mainWindow.focus();
     }
   } else {
     if (!savedPosition) {
@@ -132,12 +163,16 @@ function toggleWindow() {
 }
 
 function buildTrayContextMenu() {
-  const isStartWithWindows = app.getLoginItemSettings().openAtLogin;
+  const autostartChecked = getAutostartEnabled(app);
 
   return Menu.buildFromTemplate([
     {
-      label: 'Open Limits Dashboard',
+      label: process.platform === 'linux' ? 'Toggle Limits Dashboard' : 'Open Limits Dashboard',
       click: () => {
+        if (process.platform === 'linux') {
+          toggleWindow();
+          return;
+        }
         if (!savedPosition) positionWindowNearTray();
         mainWindow.show();
         mainWindow.focus();
@@ -154,7 +189,7 @@ function buildTrayContextMenu() {
     {
       label: 'Auto-Detect Installed Agents',
       click: async () => {
-        const { discovered, config } = syncDiscoveredConfig();
+        const { config } = syncDiscoveredConfig();
         if (fileWatcher) fileWatcher.start(getActiveAccounts(config));
         const report = await collectAllUsage();
         broadcastReport(report);
@@ -181,14 +216,12 @@ function buildTrayContextMenu() {
     },
     { type: 'separator' },
     {
-      label: 'Start with Windows',
+      label: getAutostartLabel(),
       type: 'checkbox',
-      checked: isStartWithWindows,
+      checked: autostartChecked,
       click: (item) => {
-        app.setLoginItemSettings({
-          openAtLogin: item.checked,
-          path: process.execPath
-        });
+        setAutostartEnabled(app, item.checked);
+        refreshTrayContextMenu();
       }
     },
     {
@@ -201,7 +234,7 @@ function buildTrayContextMenu() {
     {
       label: 'Open in Browser',
       click: () => {
-        require('electron').shell.openExternal(`http://127.0.0.1:${PORT}`);
+        shell.openExternal(`http://127.0.0.1:${getServerPort()}`);
       }
     },
     { type: 'separator' },
@@ -219,6 +252,10 @@ function createTray() {
   tray = new Tray(getTrayIcon('healthy'));
   tray.setToolTip('AI Agent Limits Monitor (Click to open)');
 
+  if (process.platform === 'linux') {
+    tray.setContextMenu(buildTrayContextMenu());
+  }
+
   tray.on('click', () => {
     toggleWindow();
   });
@@ -229,7 +266,9 @@ function createTray() {
 }
 
 function createWindow() {
-  const iconPath = path.join(__dirname, 'assets', 'app-icon.ico');
+  const iconFile = process.platform === 'win32' ? 'app-icon.ico' : 'app-icon.png';
+  const iconPath = resolveAssetPath(iconFile);
+  const fallbackPng = resolveAssetPath('app-icon.png');
 
   mainWindow = new BrowserWindow({
     width: WINDOW_WIDTH,
@@ -239,10 +278,11 @@ function createWindow() {
     show: false,
     frame: false,
     transparent: true,
+    backgroundColor: process.platform === 'linux' ? '#0f1117' : '#00000000',
     resizable: true,
     skipTaskbar: true,
     alwaysOnTop: false,
-    icon: fs.existsSync(iconPath) ? iconPath : path.join(__dirname, 'assets', 'app-icon.png'),
+    icon: fs.existsSync(iconPath) ? iconPath : fallbackPng,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
@@ -250,7 +290,14 @@ function createWindow() {
     }
   });
 
-  mainWindow.loadURL(`http://127.0.0.1:${PORT}`);
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  mainWindow.loadURL(`http://127.0.0.1:${getServerPort()}`);
 
   mainWindow.on('move', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -259,7 +306,6 @@ function createWindow() {
   });
 
   mainWindow.on('blur', () => {
-    // Only auto-hide on blur if NOT pinned (neither full nor mini widget)
     if (currentPinMode === 'normal' && mainWindow && mainWindow.isVisible()) {
       mainWindow.hide();
     }
@@ -280,11 +326,14 @@ function applyPinMode(mode) {
   const [currentX, currentY] = mainWindow.getPosition();
   const currentDisplay = screen.getDisplayNearestPoint({ x: currentX, y: currentY });
   const workArea = currentDisplay.workArea;
+  const topLevel = process.platform === 'win32' ? 'screen-saver' : 'floating';
 
   if (mode === 'mini-widget') {
-    // Compact pinned horizontal dock
-    mainWindow.setAlwaysOnTop(true, 'screen-saver');
+    mainWindow.setAlwaysOnTop(true, topLevel);
     mainWindow.setSkipTaskbar(false);
+    if (process.platform === 'darwin') {
+      mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    }
     mainWindow.setBounds({
       x: currentX,
       y: currentY,
@@ -292,9 +341,11 @@ function applyPinMode(mode) {
       height: WIDGET_HEIGHT
     }, true);
   } else if (mode === 'pinned-full') {
-    // Full dashboard always-on-top, won't hide on blur
-    mainWindow.setAlwaysOnTop(true, 'screen-saver');
+    mainWindow.setAlwaysOnTop(true, topLevel);
     mainWindow.setSkipTaskbar(false);
+    if (process.platform === 'darwin') {
+      mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    }
 
     let targetY = currentY;
     if (targetY + WINDOW_HEIGHT > workArea.y + workArea.height) {
@@ -307,9 +358,11 @@ function applyPinMode(mode) {
       height: WINDOW_HEIGHT
     }, true);
   } else {
-    // Normal tray pop-up (closes on blur)
     mainWindow.setAlwaysOnTop(false);
     mainWindow.setSkipTaskbar(true);
+    if (process.platform === 'darwin') {
+      mainWindow.setVisibleOnAllWorkspaces(false);
+    }
 
     let targetY = currentY;
     if (targetY + WINDOW_HEIGHT > workArea.y + workArea.height) {
@@ -324,7 +377,6 @@ function applyPinMode(mode) {
   }
 }
 
-// Second instance focus
 app.on('second-instance', () => {
   if (mainWindow) {
     if (!mainWindow.isVisible()) {
@@ -333,6 +385,10 @@ app.on('second-instance', () => {
     }
     mainWindow.focus();
   }
+});
+
+app.on('before-quit', () => {
+  app.isQuitting = true;
 });
 
 // IPC Handlers
@@ -358,12 +414,28 @@ ipcMain.handle('sync-discovery', () => {
   return syncDiscoveredConfig();
 });
 
+ipcMain.handle('get-app-info', () => ({
+  platform: process.platform,
+  version: app.getVersion(),
+  isPortable: isPortableMode()
+}));
+
 ipcMain.on('set-refresh-interval', (_, minutes) => {
   setupAutoRefresh(minutes);
 });
 
 // App Lifecycle
 app.whenReady().then(async () => {
+  hydrateGuiPath();
+
+  if (process.platform === 'darwin') {
+    if (app.dock) app.dock.hide();
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { role: 'appMenu' },
+      { role: 'editMenu' }
+    ]));
+  }
+
   // 1. Auto-discover agents and sync config on launch
   let startupConfig = null;
   try {
@@ -374,18 +446,13 @@ app.whenReady().then(async () => {
   }
 
   if (!startupConfig) {
-    try {
-      const configPath = path.join(__dirname, 'config.json');
-      if (fs.existsSync(configPath)) {
-        startupConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      }
-    } catch (_) {}
+    startupConfig = readConfig({});
   }
 
   const initialInterval = (startupConfig && startupConfig.refreshInterval) ? startupConfig.refreshInterval : 3;
 
   // 2. Start Mini API / Web Server
-  startServer((report) => {
+  await startServer((report) => {
     updateTrayStatus(report);
   }, (newConfig) => {
     if (newConfig && newConfig.refreshInterval) {
@@ -400,24 +467,33 @@ app.whenReady().then(async () => {
   createTray();
   createWindow();
 
+  if (startupConfig && (startupConfig.pinMode === 'pinned-full' || startupConfig.pinMode === 'mini-widget')) {
+    applyPinMode(startupConfig.pinMode);
+    positionWindowNearTray();
+    mainWindow.show();
+  }
+
   // 4. Register Global Hotkey
   try {
-    globalShortcut.register('CommandOrControl+Alt+U', () => {
+    const ok = globalShortcut.register('CommandOrControl+Alt+U', () => {
       toggleWindow();
     });
+    if (!ok) {
+      console.warn('[Hotkey] Global shortcut CommandOrControl+Alt+U registration returned false (conflict or compositor restriction)');
+    }
   } catch (e) {
     console.warn('[Hotkey] Could not register global shortcut:', e.message);
   }
 
-  // 5. Initial Collection (only active accounts)
+  // 5. Initial Collection
   const initialReport = await collectAllUsage();
   broadcastReport(initialReport);
   updateTrayStatus(initialReport);
 
-  // 6. Setup Recurring Refresh using configured interval
+  // 6. Setup Recurring Refresh
   setupAutoRefresh(initialInterval);
 
-  // 7. Setup Instant File Watcher (targeted single-agent updates)
+  // 7. Setup Instant File Watcher
   fileWatcher = new AgentFileWatcher(async (accountId) => {
     console.log(`[Watcher] Activity detected for ${accountId}, updating single agent...`);
     const report = await collectSingleUsage(accountId);
@@ -433,8 +509,9 @@ app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   if (autoRefreshTimer) clearInterval(autoRefreshTimer);
   if (fileWatcher) fileWatcher.stop();
+  stopServer().catch(() => {});
 });
 
 app.on('window-all-closed', (e) => {
-  e.preventDefault(); // Keep background service running in tray
+  e.preventDefault();
 });

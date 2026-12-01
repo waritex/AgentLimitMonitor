@@ -60,6 +60,16 @@ const btnConfirmAddAccount = document.getElementById('btn-confirm-add-account');
 let detectedAgents = null;
 
 // --- Helper Functions ---
+function escapeHtml(value) {
+  if (value === null || value === undefined) return '';
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function getAgentLetter(providerId, accountId = '', shortName = '') {
   let letter = 'AI';
   switch (providerId) {
@@ -299,19 +309,20 @@ function renderUI(report) {
 
     const hasError = !!agent.error;
     const tierPillClass = hasError ? (agent.status === 'error' ? 'tier-pill-error' : 'tier-pill-warning') : '';
-    const tierPillTitle = agent.error ? `title="${agent.error.replace(/"/g, '&quot;')}"` : '';
-    const tierText = hasError ? `⚠ ${agent.tier || 'ISSUE'}` : (agent.tier || 'STANDARD');
+    const escapedError = escapeHtml(agent.error || '');
+    const tierPillTitle = agent.error ? `title="${escapedError}"` : '';
+    const tierText = hasError ? `⚠ ${escapeHtml(agent.tier || 'ISSUE')}` : escapeHtml(agent.tier || 'STANDARD');
     const p1CountdownText = (hasError && (!p1.countdown || p1.countdown === 'N/A'))
-      ? (agent.error.length > 32 ? agent.error.slice(0, 30) + '...' : agent.error)
-      : (p1.countdown || 'N/A');
+      ? escapeHtml(agent.error.length > 32 ? agent.error.slice(0, 30) + '...' : agent.error)
+      : escapeHtml(p1.countdown || 'N/A');
 
     const card = document.createElement('div');
     card.className = 'agent-card';
     card.innerHTML = `
       <div class="card-header">
         <div class="agent-identity">
-          <div class="agent-badge-icon ${badgeClass}">${badgeLetter}</div>
-          <span class="agent-name">${agent.displayName}</span>
+          <div class="agent-badge-icon ${escapeHtml(badgeClass)}">${escapeHtml(badgeLetter)}</div>
+          <span class="agent-name">${escapeHtml(agent.displayName)}</span>
         </div>
         <span class="tier-pill ${tierPillClass}" ${tierPillTitle}>${tierText}</span>
       </div>
@@ -320,11 +331,11 @@ function renderUI(report) {
         <!-- Primary Limit Row -->
         <div class="limit-row">
           <div class="limit-meta">
-            <span class="limit-label">${p1.label || 'Rolling Limit'}</span>
+            <span class="limit-label">${escapeHtml(p1.label || 'Rolling Limit')}</span>
             <div class="limit-stats">
               <span class="limit-percent ${p1MetricClass}">${p1MainValue}${p1MainUnit}</span>
               <span class="limit-sub-badge">(${p1SubValue}${p1SubUnit})</span>
-              <span class="limit-countdown" data-reset="${p1.resetsAt || ''}" ${hasError ? tierPillTitle : ''}>${p1CountdownText}</span>
+              <span class="limit-countdown" data-reset="${escapeHtml(p1.resetsAt || '')}" ${hasError ? tierPillTitle : ''}>${p1CountdownText}</span>
             </div>
           </div>
           <div class="progress-track">
@@ -335,11 +346,11 @@ function renderUI(report) {
         <!-- Secondary Limit Row -->
         <div class="limit-row">
           <div class="limit-meta">
-            <span class="limit-label">${p2.label || 'Weekly Limit'}</span>
+            <span class="limit-label">${escapeHtml(p2.label || 'Weekly Limit')}</span>
             <div class="limit-stats">
               <span class="limit-percent ${p2MetricClass}">${p2MainValue}${p2MainUnit}</span>
               <span class="limit-sub-badge">(${p2SubValue}${p2SubUnit})</span>
-              <span class="limit-countdown" data-reset="${p2.resetsAt || ''}">${p2.countdown || 'N/A'}</span>
+              <span class="limit-countdown" data-reset="${escapeHtml(p2.resetsAt || '')}">${escapeHtml(p2.countdown || 'N/A')}</span>
             </div>
           </div>
           <div class="progress-track">
@@ -356,7 +367,7 @@ function renderUI(report) {
     compactItem.className = 'compact-item';
     const compactTitle = agent.shortName || agent.displayName.split(' ')[0];
     compactItem.innerHTML = `
-      <div class="compact-item-name" title="${agent.displayName}">${compactTitle}</div>
+      <div class="compact-item-name" title="${escapeHtml(agent.displayName)}">${escapeHtml(compactTitle)}</div>
       <div class="compact-item-percent ${p1MetricClass}">${p1MainValue}%</div>
       <div class="compact-item-sub">${isRemainingMode ? 'left' : 'used'}</div>
     `;
@@ -366,11 +377,6 @@ function renderUI(report) {
     compactGrid.appendChild(compactItem);
   }
 }
-
-// Smooth native mouse wheel scroll listener for frameless Electron window
-mainCardsView.addEventListener('wheel', (e) => {
-  mainCardsView.scrollTop += e.deltaY;
-}, { passive: true });
 
 // Live local countdown ticker (every second)
 setInterval(() => {
@@ -614,17 +620,18 @@ function renderSettingsOrderList() {
     let badgeHtml = '';
     if (disc) {
       if (disc.installed && (disc.authenticated || disc.provider === 'muse' || disc.provider === 'opencode-go' || disc.provider === 'agy')) {
-        badgeHtml = `<span class="detect-pill detected" title="${disc.path || ''}">✓ Installed</span>`;
+        badgeHtml = `<span class="detect-pill detected" title="${escapeHtml(disc.path || '')}">✓ Installed</span>`;
       } else if (disc.installed) {
-        badgeHtml = `<span class="detect-pill warning" title="${disc.details}">⚠️ Needs Auth</span>`;
+        badgeHtml = `<span class="detect-pill warning" title="${escapeHtml(disc.details)}">⚠️ Needs Auth</span>`;
       } else {
-        badgeHtml = `<span class="detect-pill missing" title="Not found on this PC">Not Found</span>`;
+        badgeHtml = `<span class="detect-pill missing" title="Not found on this computer">Not Found</span>`;
       }
     }
 
     const isSystemPreset = ['claude-code', 'codex', 'grok', 'muse', 'opencode-go', 'agy'].includes(accountId);
+    const escapedId = escapeHtml(accountId);
     const deleteBtnHtml = !isSystemPreset
-      ? `<button class="btn-delete-account" data-id="${accountId}" title="Remove account profile">✕</button>`
+      ? `<button class="btn-delete-account" data-id="${escapedId}" title="Remove account profile">✕</button>`
       : '';
 
     const badgeClass = getBadgeClass(acc.provider);
@@ -634,10 +641,10 @@ function renderSettingsOrderList() {
     row.className = 'agent-order-row';
     row.innerHTML = `
       <div class="order-agent-info">
-        <input type="checkbox" class="order-checkbox" id="check-${accountId}" ${isVisible ? 'checked' : ''}>
-        <div class="agent-badge-icon ${badgeClass}">${badgeLetter}</div>
+        <input type="checkbox" class="order-checkbox" id="check-${escapedId}" ${isVisible ? 'checked' : ''}>
+        <div class="agent-badge-icon ${escapeHtml(badgeClass)}">${escapeHtml(badgeLetter)}</div>
         <div class="agent-label-col">
-          <label for="check-${accountId}" class="order-agent-name" title="${acc.authPath || ''}">${acc.displayName || accountId}</label>
+          <label for="check-${escapedId}" class="order-agent-name" title="${escapeHtml(acc.authPath || '')}">${escapeHtml(acc.displayName || accountId)}</label>
           ${badgeHtml}
         </div>
       </div>
@@ -705,7 +712,7 @@ if (newAccountProvider) {
   newAccountProvider.addEventListener('change', () => {
     if (newAccountProvider.value === 'agy') {
       newAccountName.placeholder = 'Account Name (e.g. AGY 2 Docker)';
-      newAccountPath.placeholder = 'Docker Profile (e.g. agy2) or path to agy2.cmd';
+      newAccountPath.placeholder = 'Docker Profile (e.g. agy2) or path to agy2 shim';
     } else {
       newAccountName.placeholder = 'Account Name (e.g. Codex Work)';
       newAccountPath.placeholder = 'Path to auth.json or .credentials.json';
@@ -751,7 +758,7 @@ if (btnConfirmAddAccount) {
       const isDockerName = authPath && !authPath.includes('\\') && !authPath.includes('/') && authPath.trim().length > 0;
       if (isDockerName) {
         newAccount.dockerProfile = authPath.trim();
-        newAccount.authPath = `C:\\Users\\Waritex\\.agy-docker\\bin\\${authPath.trim()}.cmd`;
+        newAccount.authPath = undefined;
       } else if (name.toLowerCase().includes('2') || name.toLowerCase().includes('docker')) {
         newAccount.dockerProfile = 'agy2';
       }
@@ -867,6 +874,19 @@ settingsModal.addEventListener('click', (e) => {
     closeSettingsModal();
   }
 });
+
+// Platform-aware UI hints
+const shortcutKbd = document.getElementById('shortcut-kbd');
+const isMacPlatform = (window.electronAPI && window.electronAPI.platform === 'darwin')
+  || (navigator.platform && navigator.platform.toLowerCase().includes('mac'));
+if (shortcutKbd && isMacPlatform) {
+  shortcutKbd.textContent = '⌘⌥U';
+}
+
+const openWebLink = document.getElementById('btn-open-web');
+if (openWebLink && window.location && window.location.origin) {
+  openWebLink.href = window.location.origin;
+}
 
 // Boot Application
 loadConfig();

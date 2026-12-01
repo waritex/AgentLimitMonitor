@@ -1,18 +1,22 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
+const { getConfigPath, readConfig, writeConfig, getAgyDockerShimPath } = require('./lib/paths');
+const { findBinary } = require('./lib/platform');
 
-function runCmdSilent(cmd, timeoutMs = 2500) {
+function hasMacClaudeKeychain() {
+  if (process.platform !== 'darwin') return false;
   try {
-    return execSync(cmd, {
-      stdio: 'pipe',
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: timeoutMs
-    }).trim();
+    const out = execFileSync(
+      'security',
+      ['find-generic-password', '-s', 'Claude Code-credentials', '-w'],
+      { encoding: 'utf8', timeout: 2500, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    const parsed = JSON.parse(out.trim());
+    return !!(parsed.claudeAiOauth?.accessToken || parsed.accessToken);
   } catch (_) {
-    return null;
+    return false;
   }
 }
 
@@ -22,10 +26,10 @@ function runCmdSilent(cmd, timeoutMs = 2500) {
  */
 function discoverAgents() {
   const home = os.homedir();
-  const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const isWin = process.platform === 'win32';
+  const localAppData = isWin ? (process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local')) : null;
   const results = {};
 
-  // Helper to test if a JSON credentials file has valid tokens
   function testClaudeAuth(credsPath) {
     if (!fs.existsSync(credsPath)) return false;
     try {
@@ -58,22 +62,23 @@ function discoverAgents() {
   }
 
   // 1. Claude Code - Primary and Multi-Account Discovery
-  const claudeWhere = runCmdSilent('where claude');
+  const claudeBin = findBinary('claude', isWin
+    ? [path.join(localAppData, 'Programs', 'claude', 'claude.exe')]
+    : ['/opt/homebrew/bin/claude', '/usr/local/bin/claude', path.join(home, '.local', 'bin', 'claude')]);
   const primaryClaudeCreds = path.join(home, '.claude', '.credentials.json');
-  const primaryClaudeAuth = testClaudeAuth(primaryClaudeCreds);
+  const primaryClaudeAuth = testClaudeAuth(primaryClaudeCreds) || hasMacClaudeKeychain();
 
   results['claude-code'] = {
     id: 'claude-code',
     provider: 'claude-code',
     displayName: 'Claude Code',
     shortName: 'Claude',
-    installed: !!(claudeWhere || fs.existsSync(path.join(home, '.claude'))),
+    installed: !!(claudeBin || primaryClaudeAuth || fs.existsSync(path.join(home, '.claude'))),
     authenticated: primaryClaudeAuth,
     path: primaryClaudeCreds,
-    details: primaryClaudeAuth ? 'Detected & Authenticated' : (claudeWhere ? 'CLI installed (Needs login)' : 'Not found')
+    details: primaryClaudeAuth ? 'Detected & Authenticated' : (claudeBin ? 'CLI installed (Needs login)' : 'Not found')
   };
 
-  // Find all .claude* directories in home directory
   try {
     const entries = fs.readdirSync(home, { withFileTypes: true });
     entries
@@ -103,8 +108,9 @@ function discoverAgents() {
   } catch (_) {}
 
   // 2. Codex CLI - Primary and Multi-Account Discovery
-  const codexWhere = runCmdSilent('where codex');
-  const codexKnownExe = path.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe');
+  const codexBin = findBinary('codex', isWin
+    ? [path.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe')]
+    : ['/opt/homebrew/bin/codex', '/usr/local/bin/codex', path.join(home, '.local', 'bin', 'codex')]);
   const primaryCodexAuthPath = path.join(home, '.codex', 'auth.json');
   const primaryCodexAuth = testCodexAuth(primaryCodexAuthPath);
 
@@ -113,13 +119,12 @@ function discoverAgents() {
     provider: 'codex',
     displayName: 'Codex CLI',
     shortName: 'Codex',
-    installed: !!(codexWhere || fs.existsSync(codexKnownExe) || fs.existsSync(path.join(home, '.codex'))),
+    installed: !!(codexBin || fs.existsSync(path.join(home, '.codex'))),
     authenticated: primaryCodexAuth,
     path: primaryCodexAuthPath,
-    details: primaryCodexAuth ? 'Detected & Authenticated' : (codexWhere ? 'CLI installed (Needs auth)' : 'Not found')
+    details: primaryCodexAuth ? 'Detected & Authenticated' : (codexBin ? 'CLI installed (Needs auth)' : 'Not found')
   };
 
-  // Find all .codex* directories in home directory
   try {
     const entries = fs.readdirSync(home, { withFileTypes: true });
     entries
@@ -149,8 +154,9 @@ function discoverAgents() {
   } catch (_) {}
 
   // 3. Grok (xAI) - Primary and Multi-Account Discovery
-  const grokWhere = runCmdSilent('where grok');
-  const grokKnownExe = path.join(home, '.grok', 'bin', 'grok.exe');
+  const grokBin = findBinary('grok', isWin
+    ? [path.join(home, '.grok', 'bin', 'grok.exe')]
+    : [path.join(home, '.grok', 'bin', 'grok'), '/opt/homebrew/bin/grok', '/usr/local/bin/grok']);
   const grokAuthPath = path.join(home, '.grok', 'auth.json');
   const grokHasAuth = testGrokAuth(grokAuthPath);
 
@@ -159,13 +165,12 @@ function discoverAgents() {
     provider: 'grok',
     displayName: 'Grok (xAI)',
     shortName: 'Grok',
-    installed: !!(grokWhere || fs.existsSync(grokKnownExe) || fs.existsSync(path.join(home, '.grok'))),
+    installed: !!(grokBin || fs.existsSync(path.join(home, '.grok'))),
     authenticated: grokHasAuth,
     path: grokAuthPath,
-    details: grokHasAuth ? 'Detected & Authenticated' : (grokWhere || fs.existsSync(grokKnownExe) ? 'CLI installed (Needs login)' : 'Not found')
+    details: grokHasAuth ? 'Detected & Authenticated' : (grokBin ? 'CLI installed (Needs login)' : 'Not found')
   };
 
-  // Find any .grok* secondary directories
   try {
     const entries = fs.readdirSync(home, { withFileTypes: true });
     entries
@@ -195,9 +200,10 @@ function discoverAgents() {
   } catch (_) {}
 
   // 4. Muse Code CLI
-  const museWhere = runCmdSilent('where muse');
-  const museKnown = path.join(localAppData, 'Programs', 'muse', 'muse.cmd');
-  const museInstalled = !!(museWhere || fs.existsSync(museKnown));
+  const museBin = findBinary('muse', isWin
+    ? [path.join(localAppData, 'Programs', 'muse', 'muse.cmd')]
+    : ['/opt/homebrew/bin/muse', '/usr/local/bin/muse', path.join(home, '.local', 'bin', 'muse')]);
+  const museInstalled = !!museBin;
 
   results['muse'] = {
     id: 'muse',
@@ -206,13 +212,15 @@ function discoverAgents() {
     shortName: 'Muse',
     installed: museInstalled,
     authenticated: museInstalled,
-    path: museWhere ? museWhere.split('\r\n')[0] : (museInstalled ? museKnown : null),
+    path: museBin,
     details: museInstalled ? 'Detected & Ready' : 'Not found'
   };
 
   // 5. OpenCode-Go
-  const opencodeWhere = runCmdSilent('where opencode');
-  const opencodeInstalled = !!opencodeWhere;
+  const opencodeBin = findBinary('opencode', isWin
+    ? []
+    : ['/opt/homebrew/bin/opencode', '/usr/local/bin/opencode', path.join(home, '.local', 'bin', 'opencode')]);
+  const opencodeInstalled = !!opencodeBin;
 
   results['opencode-go'] = {
     id: 'opencode-go',
@@ -221,15 +229,16 @@ function discoverAgents() {
     shortName: 'OpenCode',
     installed: opencodeInstalled,
     authenticated: opencodeInstalled,
-    path: opencodeWhere ? opencodeWhere.split('\r\n')[0] : null,
+    path: opencodeBin,
     details: opencodeInstalled ? 'Detected & Ready' : 'Not found'
   };
 
   // 6. AGY (Google Antigravity - Primary Host)
-  const agyWhere = runCmdSilent('where agy');
-  const agyKnown = path.join(localAppData, 'agy', 'bin', 'agy.exe');
+  const agyBin = findBinary('agy', isWin
+    ? [path.join(localAppData, 'agy', 'bin', 'agy.exe')]
+    : ['/opt/homebrew/bin/agy', '/usr/local/bin/agy', path.join(home, '.local', 'bin', 'agy')]);
   const geminiDir = path.join(home, '.gemini');
-  const agyInstalled = !!(agyWhere || fs.existsSync(agyKnown) || fs.existsSync(geminiDir));
+  const agyInstalled = !!(agyBin || fs.existsSync(geminiDir));
 
   results['agy'] = {
     id: 'agy',
@@ -238,14 +247,13 @@ function discoverAgents() {
     shortName: 'AGY',
     installed: agyInstalled,
     authenticated: agyInstalled,
-    path: agyWhere ? agyWhere.split('\r\n')[0] : (fs.existsSync(agyKnown) ? agyKnown : geminiDir),
+    path: agyBin || (fs.existsSync(geminiDir) ? geminiDir : null),
     details: agyInstalled ? 'Detected & Active' : 'Not found'
   };
 
   // 6b. AGY Docker Profiles (e.g. agy2, agy3)
   const agyDockerDir = path.join(home, '.agy-docker');
   const agyProfilesDir = path.join(agyDockerDir, 'profiles');
-  const agyBinDir = path.join(agyDockerDir, 'bin');
 
   if (fs.existsSync(agyProfilesDir)) {
     try {
@@ -253,8 +261,8 @@ function discoverAgents() {
       for (const pFile of profileFiles) {
         const profileName = pFile.replace('.json', '');
         const pPath = path.join(agyProfilesDir, pFile);
-        const cmdPath = path.join(agyBinDir, `${profileName}.cmd`);
-        const hasCmd = fs.existsSync(cmdPath);
+        const shimPath = getAgyDockerShimPath(profileName);
+        const hasShim = fs.existsSync(shimPath);
         const accountId = profileName === 'agy2' ? 'agy-2' : profileName;
         const numMatch = profileName.match(/(\d+)$/);
         const num = numMatch ? numMatch[1] : '2';
@@ -267,7 +275,7 @@ function discoverAgents() {
           installed: true,
           authenticated: true,
           dockerProfile: profileName,
-          path: hasCmd ? cmdPath : pPath,
+          path: hasShim ? shimPath : null,
           details: `Docker Profile (${profileName})`
         };
       }
@@ -282,8 +290,8 @@ function discoverAgents() {
  * Automatically adds detected accounts (including secondary/work profiles),
  * enables available accounts, and preserves custom ordering and labels.
  */
-function syncDiscoveredConfig(configPath = path.join(__dirname, 'config.json')) {
-  let config = {
+function syncDiscoveredConfig(configPath = getConfigPath()) {
+  const defaultCfg = {
     displayMode: 'remaining',
     pinMode: 'normal',
     refreshInterval: 3,
@@ -293,12 +301,7 @@ function syncDiscoveredConfig(configPath = path.join(__dirname, 'config.json')) 
     onlyGeminiForAgy: true
   };
 
-  try {
-    if (fs.existsSync(configPath)) {
-      const raw = fs.readFileSync(configPath, 'utf8');
-      config = { ...config, ...JSON.parse(raw) };
-    }
-  } catch (_) {}
+  let config = { ...defaultCfg, ...readConfig({}, configPath) };
 
   const discovered = discoverAgents();
 
@@ -308,10 +311,8 @@ function syncDiscoveredConfig(configPath = path.join(__dirname, 'config.json')) 
   if (!config.visibility) config.visibility = {};
   if (!Array.isArray(config.order)) config.order = [];
 
-  // Index existing accounts
   const existingAccountIds = new Set(config.accounts.map(a => a.id));
 
-  // Merge discovered accounts
   for (const [accountId, disc] of Object.entries(discovered)) {
     if (!existingAccountIds.has(accountId)) {
       config.accounts.push({
@@ -324,23 +325,30 @@ function syncDiscoveredConfig(configPath = path.join(__dirname, 'config.json')) 
       });
       existingAccountIds.add(accountId);
     } else {
-      // Ensure dockerProfile is preserved on existing account if discovered
       const existing = config.accounts.find(a => a.id === accountId);
       if (existing && disc.dockerProfile && !existing.dockerProfile) {
         existing.dockerProfile = disc.dockerProfile;
       }
+      if (
+        existing &&
+        process.platform === 'win32' &&
+        ['muse', 'opencode-go', 'agy'].includes(disc.provider) &&
+        !disc.dockerProfile &&
+        disc.path &&
+        /\.(exe|cmd|bat)$/i.test(disc.path) &&
+        (!existing.authPath || !/\.(exe|cmd|bat)$/i.test(existing.authPath))
+      ) {
+        existing.authPath = disc.path;
+      }
     }
 
-    // Set default visibility if not yet configured
     if (config.visibility[accountId] === undefined) {
       config.visibility[accountId] = disc.installed && (disc.authenticated || disc.provider === 'muse' || disc.provider === 'opencode-go' || disc.provider === 'agy');
     }
   }
 
-  // Ensure config.order contains all accounts
   for (const acc of config.accounts) {
     if (!config.order.includes(acc.id)) {
-      // Try to place secondary accounts immediately following their primary
       if (acc.id.includes('-2') || acc.id.includes('-second')) {
         const primaryId = acc.id.replace('-2', '').replace('-second', '');
         const primaryIdx = config.order.indexOf(primaryId);
@@ -353,9 +361,8 @@ function syncDiscoveredConfig(configPath = path.join(__dirname, 'config.json')) 
     }
   }
 
-  // Write updated config back to disk
   try {
-    fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+    writeConfig(config, configPath);
   } catch (err) {
     console.error('[Discovery] Failed to write config:', err.message);
   }

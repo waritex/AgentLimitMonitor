@@ -1,9 +1,35 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { execFileAsync } = require('../lib/platform');
 
 const USER_HOME = os.homedir();
 const CREDS_PATH = path.join(USER_HOME, '.claude', '.credentials.json');
+
+// In-memory macOS Keychain cache (5 min TTL to avoid repeated Keychain prompts)
+let macKeychainCache = { creds: null, timestamp: 0 };
+const KEYCHAIN_TTL_MS = 5 * 60 * 1000;
+
+async function readMacClaudeKeychain() {
+  if (process.platform !== 'darwin') return null;
+  const now = Date.now();
+  if (macKeychainCache.creds && (now - macKeychainCache.timestamp < KEYCHAIN_TTL_MS)) {
+    return macKeychainCache.creds;
+  }
+  try {
+    const { stdout } = await execFileAsync(
+      'security',
+      ['find-generic-password', '-s', 'Claude Code-credentials', '-w'],
+      { timeout: 3000 }
+    );
+    const parsed = JSON.parse(stdout.trim());
+    if (parsed && (parsed.claudeAiOauth?.accessToken || parsed.accessToken)) {
+      macKeychainCache = { creds: parsed, timestamp: now };
+      return parsed;
+    }
+  } catch (_) {}
+  return null;
+}
 
 // In-memory cache & rate limit protection
 // Map: accountId -> { data, timestamp, cooldownUntil, inFlightPromise }
@@ -97,14 +123,20 @@ async function collectClaudeUsage(options = {}) {
     };
 
     try {
-      if (!fs.existsSync(credsPath)) {
+      let creds = null;
+      if (fs.existsSync(credsPath)) {
+        const credsRaw = fs.readFileSync(credsPath, 'utf8');
+        creds = JSON.parse(credsRaw);
+      } else if (process.platform === 'darwin' && accountId === 'claude-code') {
+        creds = await readMacClaudeKeychain();
+      }
+
+      if (!creds) {
         result.status = 'warning';
         result.error = `Claude credentials not found (${path.basename(path.dirname(credsPath))})`;
         return result;
       }
 
-      const credsRaw = fs.readFileSync(credsPath, 'utf8');
-      const creds = JSON.parse(credsRaw);
       const accessToken = creds.claudeAiOauth?.accessToken || creds.accessToken;
       if (creds.claudeAiOauth?.subscriptionType) {
         result.tier = creds.claudeAiOauth.subscriptionType.toUpperCase();
@@ -122,7 +154,8 @@ async function collectClaudeUsage(options = {}) {
           'anthropic-client': 'claude-code',
           'anthropic-version': '2023-06-01',
           'User-Agent': 'claude-code/2.1.322'
-        }
+        },
+        signal: AbortSignal.timeout(10000)
       });
 
       // Handle HTTP 429 Rate Limit specifically

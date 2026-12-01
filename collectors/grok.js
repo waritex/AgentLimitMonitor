@@ -85,7 +85,7 @@ async function collectGrokUsage(options = {}) {
   const displayName = options.displayName || 'Grok (xAI)';
   const shortName = options.shortName || 'Grok';
   const authPath = options.authPath || AUTH_PATH;
-  const settingsPath = options.settingsPath || SETTINGS_PATH;
+  const settingsPath = options.settingsPath || path.join(path.dirname(authPath), 'settings_cache.json');
   const force = !!options.force;
   const now = Date.now();
 

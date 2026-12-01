@@ -101,7 +101,10 @@ async function collectCodexUsage(options = {}) {
         headers['chatgpt-account-id'] = accountIdVal;
       }
 
-      const resp = await fetch('https://chatgpt.com/backend-api/codex/usage', { headers });
+      const resp = await fetch('https://chatgpt.com/backend-api/codex/usage', {
+        headers,
+        signal: AbortSignal.timeout(10000)
+      });
 
       if (resp.status === 429) {
         const retrySec = parseInt(resp.headers.get('retry-after') || '120', 10);

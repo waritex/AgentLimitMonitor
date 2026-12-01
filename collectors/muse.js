@@ -1,4 +1,4 @@
-const { exec } = require('child_process');
+const { execFileAsync, isFileSafe } = require('../lib/platform');
 const { formatCountdown } = require('./claude');
 
 // In-memory cache & process execution protection
@@ -11,6 +11,7 @@ function collectMuseUsage(options = {}) {
   const providerId = options.provider || 'muse';
   const displayName = options.displayName || 'Muse Code CLI';
   const shortName = options.shortName || 'Muse';
+  const binPath = (options.authPath && isFileSafe(options.authPath)) ? options.authPath : 'muse';
   const force = !!options.force;
   const now = Date.now();
 
@@ -30,7 +31,7 @@ function collectMuseUsage(options = {}) {
     return entry.inFlightPromise;
   }
 
-  entry.inFlightPromise = new Promise((resolve) => {
+  entry.inFlightPromise = (async () => {
     const result = {
       id: accountId,
       providerId: providerId,
@@ -58,74 +59,63 @@ function collectMuseUsage(options = {}) {
       error: null
     };
 
-    exec('muse usage --json', { timeout: 8000, windowsHide: true }, (err, stdout, stderr) => {
-      if (err) {
-        if (entry.data) {
-          entry.data.status = 'warning';
-          entry.data.error = err.message || stderr;
-          return resolve(entry.data);
+    try {
+      const { stdout } = await execFileAsync(binPath, ['usage', '--json'], { timeout: 8000 });
+      const data = JSON.parse(stdout.trim());
+      const allowance = data.allowance;
+      if (allowance) {
+        if (allowance.tier) {
+          result.tier = allowance.tier;
         }
+
+        if (allowance.window) {
+          const used = Math.round(allowance.window.usedPercent || 0);
+          result.primaryWindow.usedPercent = used;
+          result.primaryWindow.remainingPercent = Math.max(0, 100 - used);
+          if (allowance.window.resetsAtMs) {
+            const resetDate = new Date(allowance.window.resetsAtMs);
+            result.primaryWindow.resetsAt = resetDate.toISOString();
+            result.primaryWindow.countdown = formatCountdown(resetDate);
+          }
+        }
+
+        if (allowance.weekly) {
+          const used = Math.round(allowance.weekly.usedPercent || 0);
+          result.secondaryWindow.usedPercent = used;
+          result.secondaryWindow.remainingPercent = Math.max(0, 100 - used);
+          if (allowance.weekly.resetsAtMs) {
+            const resetDate = new Date(allowance.weekly.resetsAtMs);
+            result.secondaryWindow.resetsAt = resetDate.toISOString();
+            result.secondaryWindow.countdown = formatCountdown(resetDate);
+          }
+        }
+      }
+
+      if (result.primaryWindow.remainingPercent <= 10 || result.secondaryWindow.remainingPercent <= 10) {
+        result.status = 'exceeded';
+      } else if (result.primaryWindow.remainingPercent <= 30 || result.secondaryWindow.remainingPercent <= 30) {
         result.status = 'warning';
-        result.error = err.message || stderr;
-        return resolve(result);
+      } else {
+        result.status = 'healthy';
       }
 
-      try {
-        const data = JSON.parse(stdout.trim());
-        const allowance = data.allowance;
-        if (allowance) {
-          if (allowance.tier) {
-            result.tier = allowance.tier;
-          }
-
-          if (allowance.window) {
-            const used = Math.round(allowance.window.usedPercent || 0);
-            result.primaryWindow.usedPercent = used;
-            result.primaryWindow.remainingPercent = Math.max(0, 100 - used);
-            if (allowance.window.resetsAtMs) {
-              const resetDate = new Date(allowance.window.resetsAtMs);
-              result.primaryWindow.resetsAt = resetDate.toISOString();
-              result.primaryWindow.countdown = formatCountdown(resetDate);
-            }
-          }
-
-          if (allowance.weekly) {
-            const used = Math.round(allowance.weekly.usedPercent || 0);
-            result.secondaryWindow.usedPercent = used;
-            result.secondaryWindow.remainingPercent = Math.max(0, 100 - used);
-            if (allowance.weekly.resetsAtMs) {
-              const resetDate = new Date(allowance.weekly.resetsAtMs);
-              result.secondaryWindow.resetsAt = resetDate.toISOString();
-              result.secondaryWindow.countdown = formatCountdown(resetDate);
-            }
-          }
-        }
-
-        if (result.primaryWindow.remainingPercent <= 10 || result.secondaryWindow.remainingPercent <= 10) {
-          result.status = 'exceeded';
-        } else if (result.primaryWindow.remainingPercent <= 30 || result.secondaryWindow.remainingPercent <= 30) {
-          result.status = 'warning';
-        } else {
-          result.status = 'healthy';
-        }
-
-        entry.data = result;
-        entry.timestamp = Date.now();
-      } catch (parseErr) {
-        if (entry.data) {
-          entry.data.status = 'warning';
-          entry.data.error = `Failed to parse muse output: ${parseErr.message}`;
-          return resolve(entry.data);
-        }
-        result.status = 'error';
-        result.error = `Failed to parse muse output: ${parseErr.message}`;
-      } finally {
-        entry.inFlightPromise = null;
+      entry.data = result;
+      entry.timestamp = Date.now();
+      return result;
+    } catch (err) {
+      const msg = err.message || err.stderr || 'Muse CLI error';
+      if (entry.data) {
+        entry.data.status = 'warning';
+        entry.data.error = msg;
+        return entry.data;
       }
-
-      resolve(result);
-    });
-  });
+      result.status = err instanceof SyntaxError ? 'error' : 'warning';
+      result.error = err instanceof SyntaxError ? `Failed to parse muse output: ${msg}` : msg;
+      return result;
+    } finally {
+      entry.inFlightPromise = null;
+    }
+  })();
 
   return entry.inFlightPromise;
 }
