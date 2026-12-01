@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Agent Limits & Quota Monitor</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body class="dark">
+  <div id="app" class="app-container">
+    <!-- Titlebar & Navigation -->
+    <header class="titlebar">
+      <div class="brand">
+        <div class="status-indicator-wrapper">
+          <span id="global-status-dot" class="status-dot healthy"></span>
+          <span class="status-pulse"></span>
+        </div>
+        <div class="brand-text">
+          <h1 class="brand-title">Agent Limits Monitor</h1>
+          <span id="last-updated-text" class="brand-subtitle">Syncing agents...</span>
+        </div>
+      </div>
+      
+      <div class="titlebar-actions">
+        <!-- Quick Display Mode Toggle (% Left vs % Used) -->
+        <button id="btn-toggle-mode" class="mode-toggle-btn" title="Toggle between Remaining % and Usage %">
+          <span id="mode-badge" class="mode-badge">% Left</span>
+        </button>
+
+        <!-- Pin Full Dashboard (Always on Top) -->
+        <button id="btn-pin-full" class="action-btn icon-btn" title="Pin Full Dashboard (Always on Top)">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="17" x2="12" y2="22"></line>
+            <path d="M5 17h14v-2l-2-3V5a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7l-2 3v2z"></path>
+          </svg>
+        </button>
+
+        <!-- Mini Dock Widget Mode -->
+        <button id="btn-mini-widget" class="action-btn icon-btn" title="Switch to Compact Mini Dock">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+            <line x1="3" y1="10" x2="21" y2="10"></line>
+          </svg>
+        </button>
+
+        <!-- View Settings & Reordering -->
+        <button id="btn-settings" class="action-btn icon-btn" title="Customize View & Ordering">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+
+        <!-- Refresh Now -->
+        <button id="btn-refresh" class="action-btn icon-btn" title="Refresh All Limits Now">
+          <svg id="refresh-icon" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.3"/>
+          </svg>
+        </button>
+
+        <!-- Minimize / Close -->
+        <button id="btn-minimize" class="action-btn icon-btn window-control" title="Minimize to Tray">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Compact Mini Dock View (when in mini-widget mode) -->
+    <div id="compact-widget-view" class="compact-view hidden">
+      <div class="compact-grid" id="compact-grid">
+        <!-- Rendered dynamically -->
+      </div>
+    </div>
+
+    <!-- Main Full Cards Scrollable Container -->
+    <main id="main-cards-view" class="cards-container">
+      <div id="agent-cards-list" class="agent-cards-grid">
+        <!-- Cards rendered dynamically -->
+      </div>
+    </main>
+
+    <!-- Footer Status Bar -->
+    <footer id="main-footer" class="app-footer">
+      <div class="footer-left">
+        <span class="auto-refresh-pill">
+          <span class="pulse-dot"></span>
+          Sync: <strong id="refresh-interval-label">Every 3m</strong>
+        </span>
+        <span class="shortcut-tip">Shortcut: <kbd>Ctrl+Alt+U</kbd></span>
+      </div>
+      <div class="footer-right">
+        <button id="btn-quick-config" class="footer-link-btn">Configure View</button>
+        <span class="footer-divider">|</span>
+        <a id="btn-open-web" href="http://127.0.0.1:48199" target="_blank" class="footer-link">Web View</a>
+      </div>
+    </footer>
+
+    <!-- Configuration Modal -->
+    <div id="settings-modal" class="modal-overlay hidden">
+      <div class="modal-dialog">
+        <div class="modal-header">
+          <div class="modal-title">
+            <svg class="icon modal-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+            <h2>Display & View Settings</h2>
+          </div>
+          <button id="btn-close-settings" class="modal-close-btn">&times;</button>
+        </div>
+
+        <div class="modal-body">
+          <!-- Metric Display Mode -->
+          <div class="settings-section">
+            <label class="section-title">Quota Display Mode</label>
+            <div class="display-mode-selector">
+              <label class="radio-card">
+                <input type="radio" name="displayMode" value="remaining" id="mode-remaining" checked>
+                <div class="radio-content">
+                  <strong>Remaining % (Left)</strong>
+                  <span>Shows remaining allowance (e.g. 43% left)</span>
+                </div>
+              </label>
+              <label class="radio-card">
+                <input type="radio" name="displayMode" value="used" id="mode-used">
+                <div class="radio-content">
+                  <strong>Usage % (Used)</strong>
+                  <span>Shows consumed allowance (e.g. 57% used)</span>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <!-- Pin & Window Mode -->
+          <div class="settings-section">
+            <label class="section-title">Window & Pin Behavior</label>
+            <div class="pin-mode-selector">
+              <label class="radio-chip">
+                <input type="radio" name="pinMode" value="normal" checked>
+                <span>Normal Popup</span>
+              </label>
+              <label class="radio-chip">
+                <input type="radio" name="pinMode" value="pinned-full">
+                <span>Pin Full</span>
+              </label>
+              <label class="radio-chip">
+                <input type="radio" name="pinMode" value="mini-widget">
+                <span>Mini Dock</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Reorder & Visibility -->
+          <div class="settings-section">
+            <div class="section-header-flex">
+              <label class="section-title">Accounts & Visibility</label>
+              <div class="section-header-buttons">
+                <button id="btn-toggle-add-account" class="btn-secondary-action" type="button" title="Add a second account or custom profile">
+                  <span>+ Add Account</span>
+                </button>
+                <button id="btn-detect-agents" class="btn-detect-action" type="button" title="Auto-detect all agents and multi-account profiles on this computer">
+                  <svg class="icon-detect-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                  </svg>
+                  <span>Auto-Detect</span>
+                </button>
+              </div>
+            </div>
+            <div id="detect-status-banner" class="detect-banner hidden"></div>
+
+            <!-- Inline Add Account Form -->
+            <div id="add-account-form" class="add-account-card hidden">
+              <div class="add-account-title">Add Account Profile</div>
+              <div class="add-account-row">
+                <select id="new-account-provider" class="custom-select form-input">
+                  <option value="codex">Codex CLI</option>
+                  <option value="claude-code">Claude Code</option>
+                  <option value="grok">Grok (xAI)</option>
+                  <option value="muse">Muse Code CLI</option>
+                  <option value="opencode-go">OpenCode-Go</option>
+                  <option value="agy">AGY (Antigravity)</option>
+                </select>
+                <input id="new-account-name" class="custom-input form-input" type="text" placeholder="Account Name (e.g. Codex Work)">
+              </div>
+              <div class="add-account-row">
+                <input id="new-account-path" class="custom-input form-input full-width" type="text" placeholder="Path to auth.json or .credentials.json">
+              </div>
+              <div class="add-account-actions">
+                <button id="btn-cancel-add-account" type="button" class="btn-form-cancel">Cancel</button>
+                <button id="btn-confirm-add-account" type="button" class="btn-form-confirm">Add</button>
+              </div>
+            </div>
+
+            <div id="agent-order-list" class="agent-order-list">
+              <!-- Rendered dynamically -->
+            </div>
+          </div>
+
+          <!-- Auto-Sync Interval -->
+          <div class="settings-section">
+            <label class="section-title">Auto-Sync Frequency</label>
+            <div class="select-wrapper">
+              <select id="select-refresh-interval" class="custom-select">
+                <option value="1">Every 1 minute (Fast)</option>
+                <option value="3">Every 3 minutes (Recommended)</option>
+                <option value="5">Every 5 minutes</option>
+                <option value="10">Every 10 minutes</option>
+                <option value="15">Every 15 minutes</option>
+                <option value="30">Every 30 minutes</option>
+                <option value="60">Every 1 hour (60 min)</option>
+                <option value="custom">Custom interval...</option>
+              </select>
+            </div>
+            <div id="custom-interval-wrapper" class="custom-interval-wrapper hidden">
+              <div class="custom-interval-row">
+                <input
+                  type="number"
+                  id="input-custom-interval"
+                  class="custom-input custom-interval-input"
+                  min="1"
+                  max="1440"
+                  step="1"
+                  placeholder="Minutes (e.g. 15, 45, 120)"
+                />
+                <span class="custom-interval-unit">minutes</span>
+              </div>
+              <span class="custom-interval-hint">Enter custom minutes (1–1440). Saved to configuration for future launches.</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button id="btn-reset-defaults" class="btn-secondary">Reset Defaults</button>
+          <button id="btn-save-settings" class="btn-primary">Save & Apply</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

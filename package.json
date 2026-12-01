@@ -1,0 +1,30 @@
+{
+  "name": "agent-limits-monitor",
+  "version": "1.0.0",
+  "description": "Windows System Tray & Widget Monitor for AI Agent Quotas and Limits",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "package-win": "electron-packager . AgentLimitsMonitor --platform=win32 --arch=x64 --out=dist --icon=assets/app-icon.ico --overwrite && node scripts/create_shortcut.js",
+    "shortcut": "node scripts/create_shortcut.js",
+    "discover": "node -e \"console.log(require('./discovery').discoverAgents());\"",
+    "web": "node -e \"require('./server').startServer(); require('./collectors').collectAllUsage();\"",
+    "test-collect": "node -e \"require('./collectors').collectAllUsage().then(console.log);\""
+  },
+  "keywords": [
+    "claude-code",
+    "codex",
+    "grok",
+    "muse",
+    "opencode",
+    "antigravity",
+    "quota-monitor",
+    "rate-limits"
+  ],
+  "author": "Waritex",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.2.3",
+    "electron-packager": "^17.1.2"
+  }
+}
